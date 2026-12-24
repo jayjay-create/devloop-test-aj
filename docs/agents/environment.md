@@ -53,6 +53,15 @@ is due next. An open page looks for news once a minute and when its window gets
 the focus. What Reminders refuses is logged with its code and message on stderr
 of the server.
 
+The helper asks for access under its own name. macOS would otherwise ask on
+behalf of the app it holds responsible for the helper, which from a terminal is
+the app the terminal belongs to, and it refuses without asking where that app
+has no text for Reminders. So the helper first starts itself again, in the same
+process, as its own responsible process, through a macOS function that is not
+part of the documented interface; where that fails, it goes on without it.
+`tests/test_helper_process.py` checks this on a Mac with `swiftc` and asks for
+no access.
+
 To try this without Reminders, the tests have a server that keeps the list in a
 file and runs ten times a second; ticking means setting `completed` and
 `completed_on` in that file. It does not start without `--data` and `--helper`,
@@ -88,7 +97,7 @@ every test a temporary `HOME`, so that none reaches the real iCloud Drive.
 With `--helper`, a data file named by `--data` writes to the real Reminders too,
 into a list of its own with the same name.
 
-The helper has its own test, which the tests of the tool do not run:
+The helper's test against Reminders is one the tests of the tool do not run:
 
     HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
 

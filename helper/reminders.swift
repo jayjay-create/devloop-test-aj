@@ -5,6 +5,37 @@
 import EventKit
 import Foundation
 
+/// macOS asks for access on behalf of the process it holds responsible, which is
+/// the app a terminal belongs to, and refuses without asking where that app has
+/// no text for Reminders. So the helper starts itself again, in the same process,
+/// as its own responsible process. Where that is not possible it goes on as it is.
+func becomeResponsible() {
+    typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    // The new start keeps the process id: a mark inherited from elsewhere is not it.
+    let mark = "HAUSHALT_OWN_PROCESS"
+    let own = String(getpid())
+    if let found = getenv(mark), String(cString: found) == own { return }
+    // Without the mark the new start would not know itself, and start again.
+    guard setenv(mark, own, 1) == 0 else { return }
+    // RTLD_DEFAULT: the function is not part of the documented interface.
+    guard
+        let symbol = dlsym(
+            UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim")
+    else { return }
+    guard let path = Bundle.main.executablePath else { return }
+    var attributes: posix_spawnattr_t?
+    // Without SETEXEC each start would be a further process, and start the next.
+    guard posix_spawnattr_init(&attributes) == 0,
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC)) == 0
+    else { return }
+    _ = unsafeBitCast(symbol, to: Disclaim.self)(&attributes, 1)
+    // Does not come back where it succeeds.
+    posix_spawn(nil, path, nil, &attributes, CommandLine.unsafeArgv, environ)
+}
+
+// Before the store exists and before stdin is read.
+becomeResponsible()
+
 let store = EKEventStore()
 
 /// Whether the text is a marker and nothing else.

@@ -58,3 +58,5 @@ The rules of this project beyond what a tool enforces.
   type stands on its own.
 - A guard that stands before or behind another one has a test case that only it
   stops.
+- A test that expects a refusal asserts what tells it apart from the other
+  refusals with the same code, so that lost or unreadable input does not pass it.

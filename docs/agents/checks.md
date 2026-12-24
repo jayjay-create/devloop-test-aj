@@ -29,8 +29,10 @@ make test-one NAME=<test name>
 - Vulnerabilities listed in `osv-scanner.toml`, in packages that only the tool
   of `code-security` brings along.
 - The Swift helper in `helper/`: no format, lint or type check, and CI cannot
-  compile it. A unit test reads its source; `tests/test_helper_mac.py` runs it
-  only on a Mac with `HAUSHALT_MAC_TEST=1`.
+  compile it. A unit test reads its source. On a Mac with `swiftc`,
+  `tests/test_helper_process.py` builds and starts it and asks for no access,
+  and CI skips it; `tests/test_helper_mac.py` runs it against Reminders only
+  with `HAUSHALT_MAC_TEST=1`.
 
 ## Services that must be running
 
