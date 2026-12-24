@@ -305,7 +305,7 @@ def wall(entries: dict, today: date) -> dict:
 def retire(record: dict, state: str) -> None:
     """Take a reminder out of `open`: no date of its occurrence stays with it."""
     record.update(state=state, key=None, title=None, note=None, missing_since=None)
-    record.update(new_title=None, new_note=None)
+    record["pending"] = None
 
 
 @dataclass(frozen=True)
@@ -431,8 +431,7 @@ def reminders(
             "item_id": None,
             "title": None,
             "note": None,
-            "new_title": None,
-            "new_note": None,
+            "pending": None,
             "missing_since": None,
         }
         op = _open(rid, records[rid], None, entries, opens, now)
@@ -441,20 +440,54 @@ def reminders(
     return ops, warnings
 
 
+def _pending(content: Content, item: Seen | None) -> dict:
+    """What is about to be written, and what the item holds before that."""
+    return {
+        "title": content.title,
+        "note": content.note,
+        "due": content.due,
+        "held_title": None if item is None else item.title,
+        "held_due": None if item is None else item.due,
+    }
+
+
+def _moved_date_says(pending: dict, item: Seen) -> bool | None:
+    """Whether the write reached the item, as far as its due date tells.
+
+    A write is saved whole, and the user's typing moves no date of the tool: a
+    write that was to move it tells for title and note, whatever was typed
+    since. None where it was to leave the date, or the item holds a third one.
+    """
+    dates = (pending["due"], pending["held_due"])
+    if dates[0] == dates[1] or item.due not in dates:
+        return None
+    return item.due == pending["due"]
+
+
 def _settle(rid: str, record: dict, item: Seen) -> None:
     """Find out what became of a write whose result never got here.
 
-    `title` and `note` are what was last written, `new_title` and `new_note`
-    what was about to be. An item that still holds the former was not written.
-    Any other title is the new one or the user's: the new one counts as written,
-    so a title of theirs stays until the tool's own changes.
+    `title` and `note` are what was last written. They follow `pending` only if
+    it reached the item: then what was typed since stays until the tool's own
+    changes, and otherwise what never arrived is written again. Where nothing on
+    the item tells, another title counts as typed after the write, and a note
+    that is not there as not written.
     """
-    title, note = record["new_title"], record["new_note"]
-    if title is not None and item.title != record["title"]:
-        record["title"] = title
-    if note is not None and note_landed(item.notes, rid, record["note"], note):
-        record["note"] = note
-    record.update(new_title=None, new_note=None)
+    pending, record["pending"] = record["pending"], None
+    if pending is None:
+        return
+    # Never written before: it was to be created, and it is there.
+    landed = True if record["title"] is None else _moved_date_says(pending, item)
+    title = landed
+    if title is None:
+        title = item.title not in (pending["held_title"], record["title"])
+    if title or item.title == pending["title"]:
+        record["title"] = pending["title"]
+    note = landed
+    if note is None:
+        note = note_landed(item.notes, rid, record["note"], pending["note"])
+    if note:
+        record["note"] = pending["note"]
 
 
 def _open(
@@ -481,7 +514,7 @@ def _open(
         content = Content(
             reminder_title(entry, due, missed), entry["note"], _due(day, None, now)
         )
-        record.update(new_title=content.title, new_note=content.note)
+        record["pending"] = _pending(content, None)
         return Create(rid, content)
     record["missing_since"] = None
     _settle(rid, record, item)
@@ -493,5 +526,5 @@ def _open(
     written = (record["title"], record["note"], item.due)
     if written == (content.title, content.note, content.due):
         return None
-    record.update(new_title=content.title, new_note=content.note)
+    record["pending"] = _pending(content, item)
     return Update(rid, content)

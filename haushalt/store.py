@@ -76,11 +76,13 @@ def _check_ledger(data: dict) -> None:
             "item_id",
             "title",
             "note",
-            "new_title",
-            "new_note",
             "missing_since",
         )
         texts += [record[field] for field in fields]
+        pending = record["pending"]
+        if pending is not None:
+            names = ("title", "note", "due", "held_title", "held_due")
+            texts += [pending[name] for name in names]
     if not all(text is None or isinstance(text, str) for text in texts):
         raise TypeError("the ledger holds text or nothing")
 

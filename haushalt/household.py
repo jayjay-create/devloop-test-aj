@@ -388,7 +388,7 @@ def _take_over(
                 record.update(
                     title=content.title, note=content.note, missing_since=None
                 )
-                record.update(new_title=None, new_note=None)
+                record["pending"] = None
         case Complete() if record["state"] == "complete":
             plan.retire(record, "settled")
         case Delete() if record["state"] == "remove":

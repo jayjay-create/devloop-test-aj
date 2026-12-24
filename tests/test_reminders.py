@@ -1,5 +1,6 @@
 """`Household.run()` against the stand-in for Apple Reminders."""
 
+import contextlib
 import copy
 import json
 import os
@@ -1062,8 +1063,9 @@ def test_after_a_lost_write_title_and_note_follow_the_entry(
     home.run()
 
     item = the_item(bridge)
-    # a typed title stays until the tool's own title changes
-    stays = typed and not later_change
+    # a title typed after a write that arrived stays until the tool's own changes;
+    # one over a new date that never arrived is written over
+    stays = typed and not later_change and (landed or lost == "create")
     assert item["title"] == ("mein Titel" if stays else title_for(due))
     by_hand = ["von Hand"] if typed else []
     lines = item["notes"].splitlines()[:-1]  # the last one is the marker
@@ -1224,3 +1226,190 @@ def test_a_lost_write_of_a_note_leaves_exactly_the_new_one(
     Household(data_file, clock, OwnList(bridge)).run()
 
     assert the_item(bridge)["notes"].splitlines()[:-1] == new.splitlines()
+
+
+class SaveFails:
+    """A bridge whose next save of a reminder ends as `how` says."""
+
+    def __init__(self, bridge) -> None:
+        self.bridge = bridge
+        self.how: str | None = None
+
+    def call(self, request: dict) -> dict:
+        if request["op"] != "save" or self.how is None:
+            return self.bridge.call(request)
+        how, self.how = self.how, None
+        if how in ("lands", "lost answer", "crash after"):
+            answer = self.bridge.call(request)
+            if how == "lands":
+                return answer
+        if how.startswith("crash"):
+            raise Crash
+        return {"ok": False, "error": "failed", "message": how}
+
+
+LANDING = ("lands", "lost answer", "crash after")
+NOT_LANDING = ("refused", "crash before")
+
+
+def run_until_it_dies(home) -> None:
+    with contextlib.suppress(Crash):
+        home.run()
+
+
+def edit_by_hand(item: dict, theirs: list[str], kind: str, moment: str) -> None:
+    """Rename the reminder and type into its notes, keeping count in `theirs`."""
+    item["title"] = f"mein Titel {moment}"
+    lines = item["notes"].splitlines()
+    if kind == "adds a line":
+        theirs.append(f"von Hand {moment}")
+        lines.insert(0, theirs[-1])
+    else:  # rewrites the line the tool wrote
+        at = next(i for i, line in enumerate(lines) if not line.startswith("von"))
+        if lines[at] in theirs:
+            theirs.remove(lines[at])
+        lines[at] = f"{lines[at]}, {moment}"
+        theirs.append(lines[at])
+    item["notes"] = "\n".join(lines)
+
+
+@pytest.mark.parametrize("kind", ["adds a line", "rewrites the note"])
+@pytest.mark.parametrize("fails_again", [False, True], ids=["once", "twice"])
+@pytest.mark.parametrize("later", [False, True], ids=["as it was", "changed again"])
+@pytest.mark.parametrize("rename", ["never", "before", "after", "both"])
+@pytest.mark.parametrize("write", [*LANDING, *NOT_LANDING])
+@pytest.mark.parametrize("change", ["date", "name"])
+def test_every_way_a_write_and_an_edit_by_hand_meet(
+    data_file, clock, bridge, change, write, rename, later, fails_again, kind
+):
+    """What holds whatever happens: a title typed after the last write that
+    landed stays until the tool's own changes again, a title of the tool that
+    never landed is written, and no typed line is lost.
+    """
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    home.run()
+    first_due = the_item(bridge)["due"]
+    theirs: list[str] = []
+    if rename in ("before", "both"):
+        edit_by_hand(the_item(bridge), theirs, kind, "davor")
+
+    # "date" moves title and due date, "name" the title alone
+    fields = {"due": "2027-01-03"} if change == "date" else {"title": "Sieb"}
+    home.change(entry, job(note="Dach", **fields))
+    failing.how = write
+    run_until_it_dies(home)
+    if rename in ("after", "both"):
+        edit_by_hand(the_item(bridge), theirs, kind, "danach")
+    note = "Dach"
+    if later:
+        fields = {**fields, "due": "2027-01-10"}
+        note = "Speicher"
+        home.change(entry, job(note=note, **fields))
+    home = Household(data_file, clock, OwnList(failing))
+    if fails_again:
+        failing.how = "refused"
+        run_until_it_dies(home)
+    failing.how = None
+    home.run()
+    home.run()
+
+    item = the_item(bridge)
+    assert (item["due"] != first_due) == (change == "date" or later)
+    due = fields.get("due", "2026-12-30")
+    name = fields.get("title", "Filter")
+    tools = f"{name} (fällig {date.fromisoformat(due):%d.%m.%Y})"
+    typed_after = rename in ("after", "both")
+    # With the date unmoved, nothing on the item tells a write that landed from
+    # one that did not: the title typed since stays, and a note that is not
+    # there is written.
+    unknowable = change == "name" and write != "lands"  # "lands" is answered
+    if typed_after and not later and (write in LANDING or unknowable):
+        assert item["title"] == "mein Titel danach"
+    else:
+        assert item["title"] == tools
+    lines = item["notes"].splitlines()[:-1]  # the last one is the marker
+    # a note of the tool they rewrote comes back only when the tool's changes, or
+    # where it cannot be told that it ever arrived
+    rewritten = kind == "rewrites the note" and typed_after
+    stays_away = rewritten and not later and write in LANDING and not unknowable
+    assert sorted(lines) == sorted(theirs if stays_away else [note, *theirs])
+
+
+@pytest.mark.parametrize("rename", ["before", "after"])
+@pytest.mark.parametrize("write", NOT_LANDING)
+def test_a_renamed_contract_reminder_still_says_the_deadline_was_missed(
+    data_file, clock, bridge, write, rename
+):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(ELECTRICITY)
+    on(clock, home, "2027-09-30")
+    if rename == "before":
+        the_item(bridge)["title"] = "Strom!!"
+    failing.how = write
+    clock.day = date(2027, 10, 2)
+    run_until_it_dies(home)
+    if rename == "after":
+        the_item(bridge)["title"] = "Strom!!"
+
+    Household(data_file, clock, OwnList(bridge)).run()
+
+    assert MISSED_TITLE in titles(bridge)
+
+
+def test_a_date_moved_by_hand_does_not_count_as_a_lost_write(data_file, clock, bridge):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    home.run()
+    home.change(entry, job(due="2027-01-03"))
+    failing.how = "lost answer"
+    home.run()
+    the_item(bridge).update(title="mein Titel", due="2026-12-28T12:00")
+
+    home.run()
+
+    assert the_item(bridge)["title"] == "mein Titel"
+
+
+@pytest.mark.parametrize("write", NOT_LANDING)
+def test_a_new_title_typed_by_hand_follows_the_tool_back(
+    data_file, clock, bridge, write
+):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    home.run()
+    home.change(entry, job(title="Sieb"))
+    # what the tool is about to write, typed by hand first
+    the_item(bridge)["title"] = "Sieb (fällig 30.12.2026)"
+    failing.how = write
+    run_until_it_dies(home)
+    home = Household(data_file, clock, OwnList(bridge))
+    home.change(entry, job())
+
+    home.run()
+
+    assert titles(bridge) == ["Filter (fällig 30.12.2026)"]
+
+
+def test_a_date_removed_by_hand_from_a_lost_create_keeps_the_title_following(
+    data_file, clock, bridge
+):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    failing.how = "lost answer"
+    home.run()
+    the_item(bridge).update(title="mein Titel", due=None)
+    home.change(entry, job(due="2027-01-03"))
+
+    home.run()
+
+    assert titles(bridge) == ["Filter (fällig 03.01.2027)"]
