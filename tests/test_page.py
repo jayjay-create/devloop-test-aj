@@ -2,22 +2,27 @@
 
 import itertools
 import json
+import os
 import re
 import selectors
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import FloatRect, Locator, Page, Route, expect
+from fake_server import write
+from playwright.sync_api import APIResponse, FloatRect, Locator, Page, Route, expect
 
 from haushalt.bridge import FakeBridge
+from haushalt.dates import shift
 from haushalt.household import Household, SystemClock
 from haushalt.ownlist import OwnList
+from haushalt.plan import countdown
 from haushalt.web import create_server
 
 ROOT = Path(__file__).parent.parent
@@ -26,10 +31,11 @@ ROOT = Path(__file__).parent.parent
 class Program:
     def __init__(self, data_file: Path) -> None:
         self.data_file = data_file
+        self.run = ["-m", "haushalt"]
         self.process: subprocess.Popen | None = None
 
     def start(self, *options: str) -> str:
-        command = [sys.executable, "-m", "haushalt", "--data", str(self.data_file)]
+        command = [sys.executable, *self.run, "--data", str(self.data_file)]
         self.process = subprocess.Popen(
             [*command, "--port", "0", *options],
             cwd=ROOT,
@@ -1773,7 +1779,7 @@ def test_a_long_word_in_a_problem_wraps(page: Page, data_file):
     )
     household.run()
     [(list_id, found)] = bridge.lists.items()
-    [item] = found["items"].values()
+    [item] = [i for i in found["items"].values() if i["title"].startswith("Lüftung")]
     bridge.add_item(list_id, **{k: item[k] for k in ("title", "url", "notes", "due")})
     household.run()
 
@@ -1785,3 +1791,659 @@ def test_a_long_word_in_a_problem_wraps(page: Page, data_file):
         expect(said).to_be_visible()
         expect(said).to_contain_text("gibt es doppelt")
         assert said.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+
+
+def tiles(page: Page) -> Locator:
+    """The next dates, which say how far off each is."""
+    return page.locator("#tiles")
+
+
+def until(check: Callable[[], object], seconds: float = 5) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "it did not happen"
+        time.sleep(0.05)
+
+
+def test_a_tick_on_the_iphone_shows_in_the_open_page_without_reloading(
+    page: Page, program, tmp_path
+):
+    reminders = tmp_path / "reminders.json"
+    program.run = ["tests/fake_server.py"]
+    page.clock.install()
+    page.goto(program.start("--helper", str(reminders)))
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+    today = date.today()
+    add(page, "Wartung", "Filter", today.isoformat())
+    expect(tiles(page)).to_be_visible()
+    expect(tiles(page)).to_contain_text("heute")
+
+    def items() -> list:
+        if not reminders.exists():
+            return []
+        lists = json.loads(reminders.read_text())["lists"].values()
+        return [item for found in lists for item in found["items"].values()]
+
+    def filters() -> list:
+        return [item for item in items() if item["title"].startswith("Filter")]
+
+    until(filters)
+    page.evaluate("window.notReloaded = true")
+
+    stored = json.loads(reminders.read_text())
+    for found in stored["lists"].values():
+        for item in found["items"].values():
+            if item["title"].startswith("Filter"):
+                item.update(completed=True, completed_on=today.isoformat())
+    write(reminders, stored)
+
+    def counted() -> bool:
+        stored = json.loads(program.data_file.read_text())
+        return [e["last_done"] for e in stored["entries"].values()] == [
+            today.isoformat()
+        ]
+
+    until(counted)
+    page.clock.run_for(61_000)
+
+    shows_the_next_date(page, "Filter", "years")
+    assert page.evaluate("window.notReloaded") is True
+
+
+def shows_the_next_date(page: Page, title: str, every: str = "months") -> None:
+    """The tile of a job done today says how far off the next time is."""
+    today = date.today()
+    tile = tiles(page).locator(".tile").filter(has_text=title)
+    expect(tile.locator(".countdown")).to_be_visible()
+    expect(tile.locator(".countdown")).to_have_text(
+        countdown(shift(today, 6 if every == "months" else 1, every), today)
+    )
+
+
+def says(locator: Locator, text: str) -> None:
+    expect(locator).to_be_visible()
+    expect(locator).to_have_text(text)
+
+
+def holds(field: Locator, value: str) -> None:
+    expect(field).to_be_visible()
+    expect(field).to_have_value(value)
+
+
+class Calendar:
+    """The clock of a household, which a test can move on."""
+
+    def __init__(self) -> None:
+        self.day = date.today()
+
+    def today(self) -> date:
+        return self.day
+
+    def now(self) -> datetime:
+        return datetime.combine(self.day, datetime.now().time())
+
+
+def job(title: str, due: date, note: str = "") -> dict:
+    return {
+        "kind": "maintenance",
+        "title": title,
+        "note": note,
+        "first_due": due.isoformat(),
+        "every": [6, "months"],
+        "mode": "after_completion",
+    }
+
+
+@pytest.fixture
+def phone(data_file):
+    """A household whose reminder can be ticked as on the iPhone."""
+
+    class Phone:
+        def __init__(self) -> None:
+            self.bridge = FakeBridge()
+            self.clock = Calendar()
+            self.household = Household(data_file, self.clock, OwnList(self.bridge))
+
+        def add(self, title: str, due: date | None = None) -> None:
+            self.household.add(job(title, due or date.today()))
+            self.household.run()
+
+        def entry_id(self, title: str) -> str:
+            wall = self.household.wall()
+            [found] = [i for i in wall["tiles"] if i["title"] == title]
+            return found["ref"]["entry"]
+
+        def tick(self, title: str) -> None:
+            [found] = self.bridge.lists.values()
+            [item] = [
+                i for i in found["items"].values() if i["title"].startswith(f"{title} ")
+            ]
+            item.update(completed=True, completed_on=date.today().isoformat())
+            self.household.run()
+
+    return Phone()
+
+
+def come_back(page: Page) -> None:
+    """Come back to the page, and wait for what it asks for then."""
+    with page.expect_response("**/api/wall"):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_load_state("networkidle")
+
+
+def test_coming_back_to_the_page_shows_what_was_ticked_meanwhile(page: Page, phone):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(tiles(page)).to_be_visible()
+        expect(tiles(page)).to_contain_text("heute")
+        phone.tick("Filter")
+
+        come_back(page)
+
+        shows_the_next_date(page, "Filter")
+
+
+def test_a_look_for_news_keeps_what_is_typed_and_where_the_focus_is(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    page.clock.install()
+    with serving(phone.household) as address:
+        page.goto(address)
+        open_entry(page, "Sieb")
+        page.get_by_label("Notiz").fill("Keller")
+        entry(page, "Sieb").first.focus()
+        phone.tick("Filter")
+
+        page.clock.run_for(61_000)
+
+        shows_the_next_date(page, "Filter")
+        holds(page.get_by_label("Notiz"), "Keller")
+        expect(entry(page, "Sieb").first).to_be_visible()
+        expect(entry(page, "Sieb").first).to_be_focused()
+
+
+def test_a_look_that_finds_nothing_new_draws_nothing_again(page: Page, phone):
+    phone.add("Filter")
+    page.clock.install()
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(entry(page, "Filter").first).to_be_visible()
+        # The page arranges the planner once more when its size is first
+        # reported; an observer made later is told after the page's own.
+        page.evaluate(
+            "new Promise(done => new ResizeObserver((_, own) => {"
+            " own.disconnect(); done(); })"
+            ".observe(document.getElementById('days')))"
+        )
+        page.evaluate(
+            "window.drawn = 0;"
+            "new MutationObserver(list => window.drawn += list.length).observe("
+            "document.body, {subtree: true, childList: true, attributes: true})"
+        )
+        with page.expect_response("**/api/wall"):
+            page.clock.run_for(61_000)
+        page.wait_for_load_state("networkidle")
+
+        assert page.evaluate("window.drawn") == 0
+
+
+def test_a_look_for_news_leaves_a_message_of_the_page_standing(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        page.route("**/api/entries/*", lambda r: r.fulfill(status=500, json={}))
+        entry(page, "Sieb").first.click()
+        says(page.locator("#problems"), "Der Eintrag lässt sich nicht lesen.")
+        phone.tick("Filter")
+
+        come_back(page)
+
+        shows_the_next_date(page, "Filter")
+        says(page.locator("#problems"), "Der Eintrag lässt sich nicht lesen.")
+
+
+@pytest.mark.parametrize("news", [True, False], ids=["with news", "without news"])
+def test_a_server_that_answers_again_is_not_called_silent(page: Page, phone, news):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        # wide, so that the panel covers no other entry
+        page.set_viewport_size({"width": 1600, "height": 900})
+        page.goto(address)
+        open_entry(page, "Filter")
+        page.route("**/api/tick", lambda route: route.abort())
+        panel_button(page, "Abhaken").click()
+        says(page.locator("#error"), "Der Server antwortet nicht.")
+        page.route("**/api/entries/*", lambda route: route.abort())
+        entry(page, "Sieb").first.click()
+        says(page.locator("#problems"), "Der Server antwortet nicht.")
+        page.unroute("**/api/entries/*")
+        if news:
+            phone.tick("Sieb")
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_be_hidden()
+        says(page.locator("#form-title"), "Filter")
+        expect(page.locator("#error")).to_be_hidden()
+
+
+def test_a_look_for_news_shows_what_keeps_the_server_from_reminding(page: Page, phone):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(tiles(page)).to_be_visible()
+        phone.bridge.call = lambda request: {"ok": False, "error": "no_access"}
+        phone.household.run()
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_be_visible()
+        expect(page.locator("#problems")).to_contain_text("Kein Zugriff")
+
+
+def scrolled(page: Page) -> list:
+    """How far the page and the planner are scrolled."""
+    return page.evaluate(
+        "[window.scrollY, document.getElementById('planner-scroll').scrollLeft]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "focused"),
+    [(1440, 900, False), (500, 400, True)],
+    ids=["wide", "narrow with focus"],
+)
+def test_a_look_for_news_keeps_the_scroll_position(
+    page: Page, phone, width, height, focused
+):
+    for number in range(40):
+        phone.add(f"Gerät {number}")
+    with serving(phone.household) as address:
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(address)
+        first = page.locator("#months button").first
+        expect(first).to_be_visible()
+        if focused:
+            first.focus()
+        page.evaluate(
+            "window.scrollTo(0, document.body.scrollHeight - innerHeight - 100);"
+            "document.getElementById('planner-scroll').scrollLeft = 150"
+        )
+        before = scrolled(page)
+        assert before[0] > 100, "nothing to scroll: the test would prove nothing"
+        assert not focused or before[1] > 0, "nothing to scroll sideways"
+        phone.tick("Gerät 7")
+
+        come_back(page)
+
+        later = page.locator("#months .row").nth(6).get_by_text("Gerät 7", exact=True)
+        expect(later).to_be_visible()
+        assert scrolled(page) == before
+
+
+def test_a_button_drawn_anew_takes_the_focus_without_scrolling(page: Page, phone):
+    today = date.today()
+    for number in range(20):
+        phone.add(f"Gerät {number}", today - timedelta(days=40))
+    with serving(phone.household) as address:
+        page.set_viewport_size({"width": 500, "height": 400})
+        page.goto(address)
+        button = entry(page, "Gerät 0").last
+        button.focus()
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        before = scrolled(page)
+        expect(button).not_to_be_in_viewport()
+        # the month is over: what is overdue moves to the new first row
+        phone.clock.day = shift(today.replace(day=1), 1, "months")
+
+        come_back(page)
+
+        expect(button).to_be_focused()
+        # the line of today went to the row that is the first one now
+        expect(page.locator("#months .today")).to_have_count(1)
+        expect(page.locator("#months .row").first.locator(".today")).to_have_count(1)
+        assert scrolled(page)[0] == pytest.approx(before[0], abs=100)
+
+
+@pytest.mark.parametrize("news", ["another is ticked", "the next day"])
+def test_a_click_begun_before_a_look_still_opens_the_panel(page: Page, phone, news):
+    # the later date: ticked, it leaves the tile of the other where it is
+    phone.add("Filter", date.today() + timedelta(days=1))
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        target = tiles(page).locator("button").filter(has_text="Sieb")
+        expect(target).to_be_visible()
+        box = target.bounding_box()
+        assert box
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        if news == "the next day":
+            phone.clock.day += timedelta(days=1)
+        else:
+            phone.tick("Filter")
+
+        come_back(page)
+        page.mouse.up()
+
+        expect(page.locator("#form")).to_be_visible()
+        says(page.locator("#form-title"), "Sieb")
+        if news == "the next day":
+            # the button that stayed opens what it stands for now
+            expect(page.locator("#facts")).to_be_visible()
+            expect(page.locator("#facts")).to_contain_text("gestern")
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["untouched", "typed into"])
+def test_an_open_panel_says_that_its_date_was_ticked(page: Page, phone, typed):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        open_entry(page, "Filter")
+        expect(panel_button(page, "Abhaken")).to_be_visible()
+        if typed:
+            page.get_by_label("Notiz").fill("Keller")
+        phone.tick("Filter")
+
+        come_back(page)
+
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")
+        expect(panel_button(page, "Abhaken")).to_be_hidden()
+        expect(page.locator("#facts")).to_be_hidden()
+        expect(panel_button(page, "Speichern")).to_be_visible()
+        holds(
+            page.locator("#first_due"),
+            shift(date.today(), 6, "months").isoformat(),
+        )
+        holds(page.get_by_label("Notiz"), "Keller" if typed else "")
+
+
+def test_an_open_panel_shows_current_values_and_keeps_typed_ones(page: Page, phone):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        open_entry(page, "Filter")
+        page.get_by_label("Notiz").fill("Keller")
+        due = date.today() + timedelta(days=3)
+        phone.household.change(phone.entry_id("Filter"), job("Sieb", date.today()))
+
+        come_back(page)
+
+        says(page.locator("#form-title"), "Sieb")
+        holds(page.get_by_label("Name"), "Sieb")
+        holds(page.get_by_label("Notiz"), "Keller")
+        expect(panel_button(page, "Abhaken")).to_be_visible()
+
+        phone.household.change(phone.entry_id("Sieb"), job("Sieb", due))
+        come_back(page)
+
+        holds(page.locator("#first_due"), due.isoformat())
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")
+
+
+def test_an_open_panel_says_that_its_entry_is_gone(page: Page, phone):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        open_entry(page, "Filter")
+        page.get_by_label("Notiz").fill("Keller")
+        phone.household.delete(phone.entry_id("Filter"))
+
+        come_back(page)
+
+        says(page.locator("#status"), "Den Eintrag gibt es nicht mehr.")
+        for name in ("Abhaken", "Speichern", "Löschen"):
+            expect(panel_button(page, name)).to_be_hidden()
+        holds(page.get_by_label("Notiz"), "Keller")
+
+
+def test_the_stand_in_server_starts_only_with_a_data_file_of_its_own(tmp_path):
+    command = [sys.executable, "tests/fake_server.py", "--port", "0"]
+    ran = subprocess.run(
+        [*command, "--helper", str(tmp_path / "reminders.json")],
+        cwd=ROOT,
+        # where it did start, it would be on a data file of this test
+        env={**os.environ, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert ran.returncode == 2
+    assert "--data" in ran.stderr
+
+
+def test_a_late_answer_to_a_look_does_not_undo_a_newer_write(page: Page, phone):
+    phone.add("Filter")
+    held: list[tuple[Route, APIResponse]] = []
+
+    def hold(route: Route) -> None:
+        held.append((route, route.fetch()))
+
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(tiles(page)).to_be_visible()
+        expect(tiles(page)).to_contain_text("heute")
+        page.route("**/api/wall", hold)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        until_held(page, held)
+        open_entry(page, "Filter")
+        panel_button(page, "Abhaken").click()
+        shows_the_next_date(page, "Filter")
+
+        route, response = held[0]
+        with page.expect_response("**/api/wall"):
+            route.fulfill(response=response)
+        page.wait_for_load_state("networkidle")
+
+        shows_the_next_date(page, "Filter")
+
+
+def until_held(page: Page, held: list) -> None:
+    for _ in range(100):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the page asked for nothing")
+
+
+def spoil(data_file: Path) -> str:
+    """Make the data file unreadable; returns what it held."""
+    held = data_file.read_text(encoding="utf-8")
+    data_file.write_text("{", encoding="utf-8")
+    return held
+
+
+def open_with_a_note(page: Page, phone, address: str) -> None:
+    page.set_viewport_size({"width": 1600, "height": 900})
+    page.goto(address)
+    open_entry(page, "Sieb")
+    page.get_by_label("Notiz").fill("Keller")
+
+
+def saves_the_note(page: Page, phone) -> None:
+    """The open panel still works: it saves what was typed into it."""
+    holds(page.get_by_label("Notiz"), "Keller")
+    expect(page.locator("#status")).to_be_hidden()
+    panel_button(page, "Speichern").click()
+    expect(page.locator("#form")).to_be_hidden()
+    wall = phone.household.wall()
+    [sieb] = [i for i in wall["tiles"] if i["title"] == "Sieb"]
+    assert phone.household.entry(sieb["ref"]["entry"])["note"] == "Keller"
+
+
+def test_an_unreadable_data_file_does_not_call_the_open_entry_gone(
+    page: Page, phone, data_file
+):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held = spoil(data_file)
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_be_visible()
+        expect(page.locator("#problems")).to_contain_text("nicht lesbar")
+        says(page.locator("#form-title"), "Sieb")
+        expect(page.locator("#status")).to_be_hidden()
+        holds(page.get_by_label("Notiz"), "Keller")
+        data_file.write_text(held, encoding="utf-8")
+
+        come_back(page)
+
+        expect(tiles(page)).to_be_visible()
+        saves_the_note(page, phone)
+
+
+def test_a_panel_is_refreshed_once_its_entry_can_be_read_again(page: Page, phone):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        phone.tick("Sieb")
+        # the wall is read, the entry a moment later is not
+        page.route(
+            "**/api/entries/*",
+            lambda route: route.fulfill(status=409, json={}),
+            times=1,
+        )
+
+        come_back(page)
+
+        shows_the_next_date(page, "Sieb")
+        expect(page.locator("#status")).to_be_hidden()
+
+        come_back(page)
+
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")
+        holds(page.get_by_label("Notiz"), "Keller")
+
+
+def test_a_wall_that_cannot_be_read_says_nothing_about_the_open_date(
+    page: Page, phone, data_file
+):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held = spoil(data_file)
+        unreadable_wall = phone.household.wall()
+        data_file.write_text(held, encoding="utf-8")
+        # the file was unreadable for the wall and fine right after
+        page.route(
+            "**/api/wall",
+            lambda route: route.fulfill(json=unreadable_wall),
+            times=1,
+        )
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_contain_text("nicht lesbar")
+        expect(page.locator("#status")).to_be_hidden()
+
+        come_back(page)
+
+        saves_the_note(page, phone)
+
+
+def press_on_the_second_tile(page: Page, phone) -> tuple[str, str]:
+    """Hold the button down on a tile while a look finds the one before it ticked.
+
+    Returns the titles: the one ticked, the one pressed.
+    """
+    expect(tiles(page).locator(".tile")).to_have_count(2)
+    ticked, pressed = tiles(page).locator(".name").all_inner_texts()
+    box = box_of(tiles(page).locator(".tile").nth(1).locator("button"))
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    phone.tick(ticked)
+    come_back(page)
+    # nothing is drawn under the pointer
+    says(tiles(page).locator(".tile").first.locator(".countdown"), "heute")
+    says(tiles(page).locator(".tile").first.locator(".name"), ticked)
+    return ticked, pressed
+
+
+def test_a_look_under_a_held_button_does_not_take_the_click(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, pressed = press_on_the_second_tile(page, phone)
+        page.evaluate(
+            "addEventListener('click', () => window.firstAtClick ="
+            " document.querySelector('#tiles .name').textContent, true)"
+        )
+
+        page.mouse.up()
+
+        # the click reaches the page as it was pressed
+        assert page.evaluate("window.firstAtClick") == ticked
+        says(page.locator("#form-title"), pressed)
+        shows_the_next_date(page, ticked)
+
+
+# A release outside the window arrives as `pointerup`; these are the ways a
+# press ends without one.
+NO_POINTERUP = {
+    "pointercancel": "document.body.dispatchEvent("
+    "new PointerEvent('pointercancel', {bubbles: true}))",
+    "the window loses the focus": "window.dispatchEvent(new Event('blur'))",
+    "the release never arrived": "document.body.dispatchEvent("
+    "new PointerEvent('pointermove', {bubbles: true, buttons: 0}))",
+}
+
+
+@pytest.mark.parametrize("end", NO_POINTERUP)
+def test_a_press_that_ends_without_a_release_does_not_hold_drawing(
+    page: Page, phone, end
+):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, _ = press_on_the_second_tile(page, phone)
+
+        page.evaluate(NO_POINTERUP[end])
+
+        shows_the_next_date(page, ticked)
+
+
+def test_a_release_outside_the_window_draws(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, _ = press_on_the_second_tile(page, phone)
+        page.mouse.move(-20, -20)
+
+        page.mouse.up()
+
+        shows_the_next_date(page, ticked)
+        expect(page.locator("#form")).to_be_hidden()
+
+
+def test_a_panel_is_not_refreshed_under_a_held_button(page: Page, phone):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held: list[Route] = []
+        page.route("**/api/entries/*", held.append)
+        phone.tick("Sieb")
+        come_back_to = "window.dispatchEvent(new Event('focus'))"
+        with page.expect_request("**/api/entries/*"):
+            page.evaluate(come_back_to)
+        while not held:
+            page.wait_for_timeout(10)
+        page.mouse.move(5, 5)
+        page.mouse.down()
+        with page.expect_response("**/api/entries/*"):
+            held[0].continue_()
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("#status")).to_be_hidden()
+
+        page.mouse.up()
+
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")

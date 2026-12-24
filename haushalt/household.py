@@ -16,6 +16,7 @@ from haushalt.ownlist import (
     Complete,
     Create,
     Delete,
+    Listing,
     Op,
     OwnList,
     Record,
@@ -342,6 +343,46 @@ REFUSED_OUTCOMES = {
 }
 
 
+def _count(data: dict, entry_id: str, key: str, done_on: date, state: str) -> bool:
+    """Count the occurrence `key` as ticked on `done_on`, where it is still open.
+
+    Its open reminders are retired to `state`. A ref that is no longer an open
+    occurrence was already ticked.
+    """
+    entry = data["entries"].get(entry_id)
+    if entry is None:
+        return False
+    if entry["kind"] == plan.CONTRACT:
+        decided = _decide_term(entry, key, done_on)
+        if decided is None:
+            return False
+        data["entries"][entry_id] = decided
+    elif plan.occurrence_key(entry) == key:
+        _tick_off(entry, done_on)
+    else:
+        return False
+    _retire_of(data, entry_id, state, key)
+    return True
+
+
+def _take_ticks(data: dict, listing: Listing, today: date) -> None:
+    """Take over what was ticked in Reminders, with the day it was ticked."""
+    for rid, day, item in plan.ticked(data["reminders"], listing, today):
+        record = data["reminders"][rid]
+        if item.item_id is not None:
+            record["item_id"] = item.item_id
+        entry_id, key = record["entry"], record["key"]
+        try:
+            # A term is open on the day of the tick or, at the latest, today.
+            counted = _count(data, entry_id, key, day, "settled") or _count(
+                data, entry_id, key, today, "settled"
+            )
+        except Invalid:
+            continue  # the next date is beyond the calendar: it stays open
+        if not counted:
+            plan.retire(record, "settled")
+
+
 def _records(ledger: dict) -> dict[str, Record]:
     return {
         rid: Record(record["item_id"], record["title"], record["note"])
@@ -377,6 +418,8 @@ def _take_over(
     if result.outcome == "missing":
         if isinstance(op, Create | Update):
             return None  # gone since it was read: the next run sees that
+    elif result.outcome == "ticked":
+        return None  # ticked since it was read: the next run takes that over
     elif result.outcome in REFUSED_OUTCOMES:
         return _warning(REFUSED_OUTCOMES[result.outcome], title)
     elif result.outcome != "done":
@@ -389,6 +432,7 @@ def _take_over(
                     title=content.title, note=content.note, missing_since=None
                 )
                 record["pending"] = None
+                record.pop("moved", None)
         case Complete() if record["state"] == "complete":
             plan.retire(record, "settled")
         case Delete() if record["state"] == "remove":
@@ -464,8 +508,11 @@ class Household:
         with self._lock:
             data = self._store.load()
             before = copy.deepcopy(data)
+            now = self._clock.now()
+            # A tick and the entry it counts for are saved in one write.
+            _take_ticks(data, listing, now.date())
             ops, warnings = plan.reminders(
-                data, listing, self._clock.now(), lambda: f"r_{secrets.token_hex(8)}"
+                data, listing, now, lambda: f"r_{secrets.token_hex(8)}"
             )
             # Saved before it is applied: after a crash a reminder is found by
             # its marker or created under the same id, never twice.
@@ -557,17 +604,7 @@ class Household:
         entry_id, key = _ref_from(ref)
         with self._lock:
             data = self._store.load()
-            entry = data["entries"].get(entry_id)
-            # A ref that is no longer an open occurrence was already ticked.
-            if entry is not None and entry["kind"] == plan.CONTRACT:
-                decided = _decide_term(entry, key, self._clock.today())
-                if decided is not None:
-                    data["entries"][entry_id] = decided
-                    _retire_of(data, entry_id, "complete", key)
-                    self._store.save(data)
-            elif entry is not None and plan.occurrence_key(entry) == key:
-                _tick_off(entry, self._clock.today())
-                _retire_of(data, entry_id, "complete", key)
+            if _count(data, entry_id, key, self._clock.today(), "complete"):
                 self._store.save(data)
         return self._written()
 
@@ -594,10 +631,8 @@ class Household:
         }
 
     def entry(self, entry_id: str) -> dict | None:
-        try:
-            entry = self._store.load()["entries"].get(entry_id)
-        except Unreadable:
-            return None
+        """The entry, or None where there is none. Raises `Unreadable`."""
+        entry = self._store.load()["entries"].get(entry_id)
         if entry is None or entry.get("ended") is not None:
             return None
         return {"id": entry_id, **entry}

@@ -11,6 +11,7 @@ for (let day = 1; day <= 31; day += 1) {
 
 const NO_ANSWER = "Der Server antwortet nicht.";
 const GONE = "Den Eintrag gibt es nicht mehr.";
+const DATE_GONE = "Dieser Termin ist nicht mehr offen.";
 const WRITE_HEADERS = {
   "Content-Type": "application/json",
   "X-Haushalt": "1",
@@ -55,13 +56,15 @@ function opener(item, className, parts) {
     `${className} kind-${item.kind} ${item.tone}`,
   );
   control.type = "button";
+  control.dataset.ref = `${item.ref.entry} ${item.ref.key}`;
   // a name too long for the button is cut, so the whole of it is here
+  control.item = item;
   control.title = [item.title, item.due_text, item.kind_text, item.label]
     .filter(Boolean)
     .join(", ");
   // the space is where a narrow row breaks, instead of inside a word
   for (const part of parts) control.append(part, " ");
-  once(control, () => openChange(item));
+  once(control, () => openChange(control.item));
   return control;
 }
 
@@ -106,6 +109,67 @@ function listed(item) {
   );
   row.append(opener(item, "listed", parts));
   return row;
+}
+
+// Makes `node` show what `fresh` shows without replacing it: it keeps the
+// focus, and a click begun on it still reaches it.
+function sync(node, fresh) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (node.data !== fresh.data) node.data = fresh.data;
+    return;
+  }
+  if (fresh.item) node.item = fresh.item;
+  for (const name of node.getAttributeNames()) {
+    if (!fresh.hasAttribute(name)) node.removeAttribute(name);
+  }
+  for (const name of fresh.getAttributeNames()) {
+    const value = fresh.getAttribute(name);
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  const wanted = [...fresh.childNodes];
+  wanted.forEach((child, index) => {
+    const has = node.childNodes[index];
+    if (!has) node.append(child);
+    else if (has.nodeName === child.nodeName) sync(has, child);
+    else has.replaceWith(child);
+  });
+  while (node.childNodes.length > wanted.length) node.lastChild.remove();
+}
+
+// Makes `parent` hold what `nodes` show. A node that has the same key as one
+// of them stays: the page never gets shorter in between, so it does not
+// scroll.
+function redraw(parent, nodes, keyOf, update = sync) {
+  const old = new Map([...parent.children].map((node) => [keyOf(node), node]));
+  const next = nodes.map((node) => {
+    const kept = old.get(keyOf(node));
+    if (!kept) return node;
+    update(kept, node);
+    return kept;
+  });
+  for (const node of [...parent.children]) {
+    if (!next.includes(node)) node.remove();
+  }
+  next.forEach((node, index) => {
+    const there = parent.children[index];
+    if (there !== node) parent.insertBefore(node, there ?? null);
+  });
+}
+
+const refOf = (node) => node.querySelector("button").dataset.ref;
+const monthOf = (row) => row.querySelector(".month-name").textContent;
+
+// A row of the planner stays for its month; its entries are redrawn one by one.
+function syncMonth(row, fresh) {
+  sync(row.querySelector(".count"), fresh.querySelector(".count"));
+  const lanes = row.querySelector(".lanes");
+  const line = lanes.querySelector(".today");
+  const wanted = fresh.querySelector(".today");
+  if (line && wanted) sync(line, wanted);
+  else if (wanted) lanes.prepend(wanted);
+  else line?.remove();
+  const track = fresh.querySelector(".track");
+  redraw(row.querySelector(".track"), [...track.children], refOf);
 }
 
 function month(data, today) {
@@ -214,8 +278,9 @@ async function write(key, method, url, body, done) {
 
 // After an action of the panel it closes, unless that would discard what is
 // typed; then it stays and says what happened.
-function settle(text, offered) {
-  if (!typed()) {
+// A panel the person did not act on stays open (`stay`).
+function settle(text, offered, stay = false) {
+  if (!stay && !typed()) {
     form.hidden = true;
     return;
   }
@@ -257,23 +322,31 @@ function tick() {
   );
 }
 
+// What is on screen, and how often it was drawn: a look for news that was
+// sent before the latest drawing is old.
+let onScreen = "";
+let drawn = 0;
+
 function render(wall) {
+  onScreen = JSON.stringify(wall);
+  drawn += 1;
   showProblems(wall.problems.map((problem) => problem.text));
+  drawBoard(wall);
+}
+
+function drawBoard(wall) {
   const usable = !unreadable(wall);
   find("first").hidden = !(usable && wall.empty);
   find("new").hidden = !(usable && !wall.empty);
   find("board").hidden = !(usable && !wall.empty);
-  find("tiles").replaceChildren(...wall.tiles.map(tile));
-  find("months").replaceChildren(
-    ...wall.months.map((data, index) =>
-      month(data, index === 0 ? wall.today : null),
-    ),
+  redraw(find("tiles"), wall.tiles.map(tile), refOf);
+  const months = wall.months.map((data, index) =>
+    month(data, index === 0 ? wall.today : null),
   );
+  redraw(find("months"), months, monthOf, syncMonth);
   for (const name of ["beyond", "undated"]) {
     find(name).hidden = wall[name].length === 0;
-    find(name)
-      .querySelector("ul")
-      .replaceChildren(...wall[name].map(listed));
+    redraw(find(name).querySelector("ul"), wall[name].map(listed), refOf);
   }
   arrangeAll();
 }
@@ -339,8 +412,7 @@ function showForm(entry, item) {
   find("title").focus();
 }
 
-function fillForm(entry) {
-  const fields = form.elements;
+function fillForm(entry, fields = form.elements) {
   fields.kind.value = entry.kind;
   fields.title.value = entry.title;
   fields.note.value = entry.note;
@@ -413,6 +485,7 @@ async function openChange(item) {
   const id = item.ref.entry;
   asked += 1;
   const sent = asked;
+  const at = drawn;
   const seen = opening;
   if (!form.hidden && id === edited?.id) {
     // another occurrence of the same entry: the fields stay as they are
@@ -434,8 +507,11 @@ async function openChange(item) {
       returnToForm(id);
       return;
     }
-    if (entry) showForm(entry, item);
-    else if (response.status === 404) await sayGone();
+    if (entry) {
+      showForm(entry, item);
+      // a look drew while the entry was fetched: `item` may be of before it
+      if (at !== drawn) await catchUp(JSON.parse(onScreen));
+    } else if (response.status === 404) await sayGone();
     else showProblems(["Der Eintrag lässt sich nicht lesen."]);
   } catch {
     showProblems([NO_ANSWER]);
@@ -529,6 +605,153 @@ async function load() {
   }
 }
 
+// How often the open page looks for what changed without it, in milliseconds.
+const LOOK_EVERY = 60_000;
+
+// The buttons of one occurrence: its tile and its place on the planner.
+function buttonsOf(ref) {
+  return [...document.querySelectorAll(`[data-ref="${CSS.escape(ref)}"]`)];
+}
+
+// Puts the values the entry has by now into the fields nothing was typed into.
+function refill(entry) {
+  const copy = form.cloneNode(true);
+  copy.reset();
+  fillForm(entry, copy.elements);
+  const fields = [...form.elements].filter((field) => field.name);
+  const before = JSON.parse(filled);
+  const after = fields.map((field, index) => {
+    const { value } = copy.elements[field.name];
+    const [was, unreadableText] = before[index];
+    const untouched =
+      field.value === was && field.validity.badInput === unreadableText;
+    if (untouched && field.value !== value) field.value = value;
+    return [value, false];
+  });
+  filled = JSON.stringify(after);
+  edited = entry;
+  showFields();
+  showPreview();
+}
+
+// The open panel after its entry changed without it: it shows the date as the
+// wall has it now, or says that this date, or the entry, is not there.
+function refreshPanel(wall, entry) {
+  if (!entry) {
+    settle(GONE, [], true);
+    return;
+  }
+  refill(entry);
+  const { ref } = shown;
+  const item = [
+    ...wall.tiles,
+    ...wall.months.flatMap((data) => data.items),
+    ...wall.beyond,
+    ...wall.undated,
+  ].find((i) => i.ref.entry === ref.entry && i.ref.key === ref.key);
+  if (item) {
+    if (JSON.stringify(item) !== JSON.stringify(shown)) showItem(item);
+    return;
+  }
+  form.className = `kind-${entry.kind}`;
+  find("form-title").textContent = entry.title;
+  // where the panel already says what happened to the date, that stands
+  if (find("status").hidden) {
+    settle(DATE_GONE, ["cancel", "delete", "save"], true);
+  }
+}
+
+// The entry the open panel changes, as it is now; null: it is not there,
+// undefined: it cannot be read now.
+async function fetchEdited() {
+  const response = await fetch(`/api/entries/${edited.id}`);
+  if (response.status === 404) return null;
+  if (!response.ok) return undefined;
+  const entry = await response.json();
+  return entry.ended ? null : entry;
+}
+
+// A press moves nothing from under the pointer: what a look found waits for
+// its end.
+let held = false;
+const waiting = [];
+
+function release() {
+  if (!held) return;
+  held = false;
+  // not before the click of this release has reached its target
+  setTimeout(() => {
+    for (const go of waiting.splice(0)) go();
+  });
+}
+
+document.addEventListener("pointerdown", () => (held = true), true);
+document.addEventListener("pointerup", release, true);
+document.addEventListener("pointercancel", release, true);
+// where the release never reaches the page
+window.addEventListener("blur", release);
+document.addEventListener("pointermove", (event) => {
+  if (event.buttons === 0) release();
+});
+
+// Whether the open panel still has to catch up with what was drawn.
+let behind = false;
+
+async function pressEnds() {
+  while (held) await new Promise((go) => waiting.push(go));
+}
+
+// Brings the open panel up to what `wall`, just drawn, shows.
+async function catchUp(wall) {
+  behind = false;
+  if (form.hidden || !edited) return;
+  // until the entry and the wall are both read, a later look tries again
+  behind = true;
+  if (unreadable(wall)) return;
+  const [seen, mine] = [opening, drawn];
+  const entry = await fetchEdited();
+  await pressEnds();
+  if (entry === undefined || seen !== opening || mine !== drawn) return;
+  behind = false;
+  if (!form.hidden) refreshPanel(wall, entry);
+}
+
+// Draws what was ticked on the iPhone meanwhile. It draws only what is new,
+// and leaves the problems line alone unless the server's own problems changed:
+// a message of the page stands there.
+async function look() {
+  const before = drawn;
+  try {
+    const response = await fetch("/api/wall");
+    const wall = await response.json();
+    const news = JSON.stringify(wall);
+    await pressEnds();
+    if (before !== drawn) return;
+    // the server answers again
+    const silent = find("problems").textContent === NO_ANSWER;
+    if (find("error").textContent === NO_ANSWER) showError("");
+    const said = onScreen && JSON.stringify(JSON.parse(onScreen).problems);
+    if (silent || said !== JSON.stringify(wall.problems)) {
+      showProblems(wall.problems.map((problem) => problem.text));
+    }
+    if (news === onScreen && !behind) return;
+    const focused = document.activeElement?.dataset.ref;
+    const place = focused
+      ? buttonsOf(focused).indexOf(document.activeElement)
+      : -1;
+    onScreen = news;
+    drawn += 1;
+    drawBoard(wall);
+    // a button that had to be drawn anew takes the focus, without scrolling
+    if (focused && !document.activeElement?.dataset.ref) {
+      buttonsOf(focused)[place]?.focus({ preventScroll: true });
+    }
+    await catchUp(wall);
+  } catch {
+    // no news; a write says it where the server does not answer
+  }
+}
+
 find("first").addEventListener("click", openForm);
 find("new").addEventListener("click", openForm);
 function close() {
@@ -551,4 +774,6 @@ form.addEventListener("input", () => {
   showFields();
   showPreview();
 });
+setInterval(look, LOOK_EVERY);
+window.addEventListener("focus", look);
 load();

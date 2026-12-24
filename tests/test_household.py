@@ -138,7 +138,8 @@ def test_an_unreadable_data_file_is_never_overwritten(data_file, clock, content)
     assert wall["empty"] is False
     assert [problem["code"] for problem in wall["problems"]] == ["data_unreadable"]
     assert items_of(wall) == []
-    assert home.entry("e_1") is None
+    with pytest.raises(Unreadable):  # not None: it is not known to be gone
+        home.entry("e_1")
 
 
 def test_a_year_typed_with_two_digits_is_refused(data_file, clock):
