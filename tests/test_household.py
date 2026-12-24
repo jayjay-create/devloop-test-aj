@@ -522,3 +522,13 @@ def test_a_change_that_keeps_the_date_keeps_the_occurrence(data_file, clock):
     [after] = items_of(home.change(item["ref"]["entry"], HALF_YEARLY | {"note": "neu"}))
 
     assert after["ref"] == again["ref"]
+
+
+def test_a_date_typed_over_the_one_the_form_showed_is_stored(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(SMOKE_DETECTOR))
+
+    typed = {"first_due": "2027-03-01", "seen_due": "2027-01-12"}
+    [after] = items_of(home.change(item["ref"]["entry"], SMOKE_DETECTOR | typed))
+
+    assert after["due"] == "2027-03-01"
