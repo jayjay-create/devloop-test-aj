@@ -307,3 +307,13 @@ def test_a_cancellation_from_elsewhere_is_refused(server, data_file, header):
 
     assert status == 403
     assert data_file.read_bytes() == before
+
+
+def test_an_entry_takes_no_post_of_its_own(server, data_file):
+    path = add_contract(server).removesuffix("/cancel")
+    before = data_file.read_bytes()
+
+    status, _ = call(server, "POST", path, own_headers(server), {})
+
+    assert status == 404
+    assert data_file.read_bytes() == before

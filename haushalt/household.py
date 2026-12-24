@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from haushalt import plan
-from haushalt.dates import deadline, next_in_rhythm, shift
+from haushalt.dates import in_base_units, next_in_rhythm, shift
 from haushalt.store import Store, Unreadable
 
 
@@ -139,7 +139,9 @@ def _changed_contract(old: dict, entry: dict, today: date) -> dict:
     rolled = plan.roll(old, today)
     typed = ("title", "note", "lead_days", "contract_end", "notice", "renewal")
     changed = {**rolled, **{key: entry[key] for key in typed}}
-    new_ends = any(changed[key] != old[key] for key in ("contract_end", "renewal"))
+    new_ends = changed["contract_end"] != old["contract_end"] or _term_step(
+        changed
+    ) != _term_step(old)
     if not new_ends and changed["notice"] == old["notice"]:
         return changed
     # Other term ends: what was decided names none of them.
@@ -147,16 +149,12 @@ def _changed_contract(old: dict, entry: dict, today: date) -> dict:
         changed["decided_end"] = None
         changed["round"] = changed.get("round", 0) + 1
     changed["watch_from"] = plan.watch_start(changed, today).isoformat()
-    decided = changed["decided_end"] or ""
-    # A term whose deadline lies ahead again is held as the upcoming one; behind
-    # a decided term nothing would hold it, so it stays in the list.
-    changed["missed_ends"] = [
-        end
-        for end in rolled["missed_ends"]
-        if end <= decided
-        or deadline(date.fromisoformat(end), changed["notice"]) < today
-    ]
     return changed
+
+
+def _term_step(contract: dict) -> list | None:
+    renewal = contract["renewal"]
+    return None if renewal is None else in_base_units(renewal)
 
 
 def _ref_from(ref: dict) -> tuple[str, str]:
@@ -198,7 +196,9 @@ def _decide_term(entry: dict, key: str, today: date) -> dict | None:
             continue
         rolled = plan.roll(entry, today)
         text = end.isoformat()
-        rolled["missed_ends"] = [e for e in rolled["missed_ends"] if e != text]
+        held = set(rolled["missed_ends"]) - {text}
+        held.update(plan.unticked_before(rolled, end, today))
+        rolled["missed_ends"] = sorted(held)
         rolled["decided_end"] = max(text, rolled["decided_end"] or "")
         return rolled
     return None
@@ -337,7 +337,9 @@ class Household:
             entry = self._store.load()["entries"].get(entry_id)
         except Unreadable:
             return None
-        return None if entry is None else {"id": entry_id, **entry}
+        if entry is None or entry.get("ended") is not None:
+            return None
+        return {"id": entry_id, **entry}
 
     def preview(self, draft: dict) -> dict:
         if isinstance(draft, dict) and draft.get("kind") == plan.CONTRACT:

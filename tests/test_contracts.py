@@ -23,6 +23,15 @@ def shown(wall) -> list:
     return [(item["due"], item["label"]) for item in items_of(wall)]
 
 
+def stored(data_file, entry_id: str) -> dict:
+    return json.loads(data_file.read_text())["entries"][entry_id]
+
+
+def undated(wall) -> list:
+    """What the wall holds without an open date."""
+    return wall.get("undated", [])
+
+
 def the(wall, due: str) -> dict:
     [item] = [item for item in items_of(wall) if item["due"] == due]
     return item
@@ -136,8 +145,9 @@ def test_gekuendigt_ends_the_entry(home, data_file, clock):
     after = home.cancel(ref["entry"])
 
     assert items_of(after) == []
+    assert undated(after) == []
     assert items_of(Household(data_file, clock).wall()) == []
-    assert home.entry(ref["entry"])["ended"] == "2026-12-24"
+    assert stored(data_file, ref["entry"])["ended"] == "2026-12-24"
     before = data_file.read_bytes()
     home.tick(ref)
     home.cancel(ref["entry"])
@@ -330,3 +340,124 @@ def test_a_contract_that_cannot_be_read_is_never_overwritten(home, data_file, fi
         home.tick(item["ref"])
 
     assert data_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (
+            {"contract_end": "2028-06-30", "notice": [1, "weeks"]},
+            [("2027-12-24", None), ("2028-06-23", None)],
+        ),
+        (
+            {"contract_end": "2028-06-30", "notice": [1, "days"], "renewal": None},
+            [("2027-12-30", None), ("2028-06-29", None)],
+        ),
+    ],
+)
+def test_a_missed_term_outlives_a_new_end_and_a_shorter_notice(
+    home, data_file, clock, changed, expected
+):
+    [item] = items_of(home.add(ELECTRICITY))
+    entry = item["ref"]["entry"]
+    clock.day = date(2027, 10, 1)
+
+    wall = home.change(entry, ELECTRICITY | changed)
+
+    assert stored(data_file, entry)["missed_ends"] == ["2027-12-31"]
+    assert shown(wall) == expected
+    # it stays until ticked, and is missed again once the new deadline passes
+    clock.day = date(2027, 12, 31)
+    assert shown(home.wall())[0] == (expected[0][0], MISSED)
+
+
+@pytest.mark.parametrize(
+    ("changed", "left"),
+    [
+        # a renewal every month puts unticked terms before the kept one
+        (
+            {"contract_end": "2027-10-31", "renewal": [1, "months"]},
+            [("2027-10-24", None), ("2027-11-23", None), ("2028-01-24", None)],
+        ),
+        # the kept term is no term of the new contract
+        (
+            {"contract_end": "2027-11-30", "renewal": None},
+            [("2027-11-23", None)],
+        ),
+    ],
+)
+def test_ticking_a_kept_term_decides_no_earlier_one(home, clock, changed, left):
+    [item] = items_of(home.add(ELECTRICITY))
+    clock.day = date(2027, 10, 1)
+    draft = ELECTRICITY | {"notice": [1, "weeks"]} | changed
+    wall = home.change(item["ref"]["entry"], draft)
+
+    after = home.tick(the(wall, "2027-12-24")["ref"])
+
+    assert shown(after) == left
+
+
+def test_the_older_missed_term_ticked_last_reopens_no_later_one(home, clock):
+    home.add(ELECTRICITY)
+    clock.day = date(2027, 10, 1)
+    home.tick(the(home.wall(), "2028-09-30")["ref"])
+
+    after = home.tick(the(home.wall(), "2027-09-30")["ref"])
+
+    assert shown(after) == [("2029-09-30", None)]
+
+
+@pytest.mark.parametrize(
+    ("before", "rewritten"),
+    [
+        ([12, "months"], [1, "years"]),
+        ([1, "years"], [12, "months"]),
+        ([53, "weeks"], [371, "days"]),
+        ([371, "days"], [53, "weeks"]),
+    ],
+)
+def test_the_same_renewal_in_another_unit_reopens_nothing(home, before, rewritten):
+    [item] = items_of(home.add(ELECTRICITY | {"renewal": before}))
+    decided = home.tick(item["ref"])
+
+    wall = home.change(item["ref"]["entry"], ELECTRICITY | {"renewal": rewritten})
+
+    assert shown(wall) == shown(decided)
+
+
+@pytest.mark.parametrize("today", [date(2026, 12, 24), date(2027, 10, 1)])
+def test_a_contract_ticked_to_its_end_stays_reachable(home, clock, today):
+    home.add(ELECTRICITY | {"renewal": None})
+    clock.day = today
+    [item] = items_of(home.wall())
+
+    wall = home.tick(item["ref"])
+
+    assert items_of(wall) == []
+    [left] = undated(wall)
+    assert left["ref"]["entry"] == item["ref"]["entry"]
+    assert (left["title"], left["kind_text"]) == ("Strom", "Kündigungsfrist")
+    assert left["due_text"] == "Keine Frist offen"
+    assert left["can"] == ["change", "cancel", "delete"]
+    # "correct it with change": another end opens a deadline again
+    wall = home.change(
+        item["ref"]["entry"],
+        ELECTRICITY | {"renewal": None, "contract_end": "2028-12-31"},
+    )
+    assert shown(wall) == [("2028-09-30", None)]
+    assert undated(wall) == []
+
+
+def test_a_cancelled_contract_is_gone_for_the_form_and_stays_cancelled(
+    home, data_file, clock
+):
+    [item] = items_of(home.add(ELECTRICITY))
+    entry = item["ref"]["entry"]
+    home.cancel(entry)
+
+    assert home.entry(entry) is None
+
+    clock.day = date(2027, 1, 5)
+    wall = home.cancel(entry)
+    assert stored(data_file, entry)["ended"] == "2026-12-24"
+    assert undated(wall) == []

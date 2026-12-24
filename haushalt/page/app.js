@@ -33,7 +33,8 @@ function line(item) {
   for (const text of parts.filter(Boolean)) {
     const part = document.createElement("span");
     part.textContent = text;
-    row.append(part);
+    // the space is where a narrow row breaks, instead of inside a word
+    row.append(part, " ");
   }
   const actions = document.createElement("span");
   actions.className = "actions";
@@ -120,6 +121,7 @@ function render(wall) {
   const items = [
     ...wall.months.flatMap((month) => month.items),
     ...wall.beyond,
+    ...wall.undated,
   ];
   find("entries").replaceChildren(...items.map(line));
 }
@@ -186,6 +188,8 @@ async function showPreview() {
   previewed += 1;
   const sent = previewed;
   const preview = find("preview");
+  // What stands there is about other values than the ones asked for now.
+  preview.hidden = true;
   let text = "";
   if (form.elements.kind.value === "cancellation") {
     try {

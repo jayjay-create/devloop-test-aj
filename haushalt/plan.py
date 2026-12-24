@@ -98,7 +98,9 @@ def roll(entry: dict, today: date) -> dict:
 def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     """The terms of a contract still to be decided, each with "was it missed".
 
-    Every missed one, then the first upcoming one that is not decided.
+    Every one in `missed_ends` and the first upcoming one that is not decided,
+    the earliest first. After a change the upcoming one can be in the list
+    already, and one in the list need not be missed any more.
     """
     if entry["ended"] is not None:
         return []
@@ -110,10 +112,27 @@ def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     decided = entry["decided_end"] or ""
     for end, last_day in _terms(entry):
         text = end.isoformat()
-        if last_day >= today and text > decided and text not in listed:
-            opens.append((end, False))
+        if last_day >= today and text > decided:
+            if text not in listed:
+                opens.append((end, False))
             break
-    return opens
+    return sorted(opens)
+
+
+def unticked_before(entry: dict, ticked: date, today: date) -> list[str]:
+    """The upcoming terms that deciding `ticked` would decide along with it.
+
+    `decided_end` names one end and everything before it, so these have to be
+    held in `missed_ends` to stay open.
+    """
+    decided = entry["decided_end"] or ""
+    ends = []
+    for end, last_day in _terms(entry):
+        if end >= ticked:
+            break
+        if last_day >= today and end.isoformat() > decided:
+            ends.append(end.isoformat())
+    return ends
 
 
 def occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
@@ -123,6 +142,16 @@ def occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
         return
     for end, missed in open_terms(entry, today):
         yield term_key(entry, end), deadline(end, entry["notice"]), missed
+
+
+def _item(entry_id: str, entry: dict) -> dict:
+    """What every item of the wall says about its entry."""
+    return {
+        "kind": entry["kind"],
+        "kind_text": KIND_TEXTS[entry["kind"]],
+        "title": entry["title"],
+        "note": entry["note"],
+    }
 
 
 def wall(entries: dict, today: date) -> dict:
@@ -137,6 +166,21 @@ def wall(entries: dict, today: date) -> dict:
         for start in starts
     ]
     beyond: list[dict] = []
+    undated: list[dict] = [
+        {
+            **_item(entry_id, entry),
+            "ref": {"entry": entry_id, "key": ""},
+            "due": None,
+            "due_text": "Keine Frist offen",
+            "tone": "",
+            "label": None,
+            "can": ["change", "cancel", "delete"],
+        }
+        for entry_id, entry in entries.items()
+        if entry["kind"] == CONTRACT
+        and entry["ended"] is None
+        and not open_terms(entry, today)
+    ]
     opens = [
         (due, entry_id, key, missed)
         for entry_id, entry in entries.items()
@@ -146,11 +190,8 @@ def wall(entries: dict, today: date) -> dict:
         entry = entries[entry_id]
         ends = ["cancel"] if entry["kind"] == CONTRACT else []
         item = {
+            **_item(entry_id, entry),
             "ref": {"entry": entry_id, "key": key},
-            "kind": entry["kind"],
-            "kind_text": KIND_TEXTS[entry["kind"]],
-            "title": entry["title"],
-            "note": entry["note"],
             "due": due.isoformat(),
             "due_text": date_text(due),
             "tone": tone(due, today),
@@ -162,4 +203,5 @@ def wall(entries: dict, today: date) -> dict:
             months[max(offset, 0)]["items"].append(item)
         else:
             beyond.append(item)
-    return {"months": months, "beyond": beyond}
+    undated.sort(key=lambda item: item["title"])
+    return {"months": months, "beyond": beyond, "undated": undated}

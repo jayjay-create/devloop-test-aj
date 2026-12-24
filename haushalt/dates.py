@@ -54,6 +54,13 @@ def term_ends(contract_end: date, renewal: list | None) -> Iterator[date]:
         k += 1
 
 
+def in_base_units(period: list) -> list:
+    """A period in days or months, so that one said in two ways compares equal."""
+    n, unit = period
+    factor, base = {"weeks": (7, "days"), "years": (12, "months")}.get(unit, (1, unit))
+    return [n * factor, base]
+
+
 def deadline(term_end: date, notice: list) -> date:
     """The last day on which the term ending on `term_end` can be cancelled."""
     n, unit = notice

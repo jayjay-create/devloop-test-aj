@@ -552,7 +552,7 @@ def test_a_new_entry_after_a_change_is_added_beside_it(page: Page, program):
     expect(page.get_by_role("listitem")).to_contain_text(["geändert", "zweiter"])
 
 
-def test_the_buttons_of_a_row_stand_apart_and_wrap_together(
+def test_the_buttons_of_a_row_stand_apart_and_keep_their_labels_whole(
     page: Page, program, data_file
 ):
     seed(data_file, ["Alpha"])
@@ -562,16 +562,23 @@ def test_the_buttons_of_a_row_stand_apart_and_wrap_together(
     page.set_viewport_size({"width": 1000, "height": 600})
     one_line = [box["height"] for b in buttons.all() if (box := b.bounding_box())]
 
-    # every width at which the row can break between two of its parts
-    for width in range(250, 700, 10):
+    # from one line of buttons down to one button per line
+    needed = sum(box["width"] for b in buttons.all() if (box := b.bounding_box()))
+    # down to where a single button is wider than the row
+    for width in range(150, 700, 10):
         page.set_viewport_size({"width": width, "height": 600})
-        boxes = [button.bounding_box() for button in buttons.all()]
+        boxes = [box for b in buttons.all() if (box := b.bounding_box())]
         # no label breaks inside its word
-        assert [box["height"] for box in boxes if box] == one_line, width
-        assert len({box["y"] for box in boxes if box}) == 1, width
+        assert [box["height"] for box in boxes] == one_line, width
+        room = page.get_by_role("listitem").evaluate("li => li.clientWidth")
+        # two gaps of 8px between them and 16px behind the group
+        if room >= needed + 32:
+            assert len({box["y"] for box in boxes}) == 1, width
         for left, right in itertools.pairwise(boxes):
-            assert left and right
-            assert right["x"] - (left["x"] + left["width"]) >= 4, width
+            if left["y"] == right["y"]:
+                assert right["x"] - (left["x"] + left["width"]) >= 4, width
+            else:
+                assert right["y"] >= left["y"] + left["height"], width
 
 
 def fill_contract(page: Page, contract_end: str, notice: str = "3") -> None:
@@ -596,6 +603,7 @@ def test_the_deadline_of_a_contract_is_seen_before_saving(
     fill_contract(page, "2099-12-31")
 
     preview = page.locator("#preview")
+    expect(preview).to_be_visible()
     expect(preview).to_have_text("Kündigen bis 30.09.2099.")
     assert not data_file.exists()
     page.get_by_label("Kündigungsfrist", exact=True).fill("1")
@@ -806,3 +814,78 @@ def test_cancelling_a_contract_deleted_elsewhere_says_so_and_redraws(
 
     expect(page.get_by_role("alert")).to_have_text(GONE)
     expect(page.get_by_role("listitem")).to_contain_text("Alpha")
+
+
+def test_the_change_form_of_a_contract_opens_with_its_fields(page: Page, program):
+    add_contract(page, program)
+    page.reload()
+
+    page.get_by_role("button", name="Ändern").click()
+
+    expect(page.get_by_label("Vertragsende")).to_be_visible()
+    expect(page.get_by_label("Erster Termin")).to_be_hidden()
+
+
+def test_no_old_deadline_is_shown_while_the_new_one_is_asked(page: Page, program):
+    open_form(page, program)
+    fill_contract(page, "2099-12-31")
+    preview = page.locator("#preview")
+    expect(preview).to_be_visible()
+    held: list[Route] = []
+    page.route("**/api/preview", lambda route: held.append(route))
+
+    with page.expect_request("**/api/preview"):
+        page.get_by_label("Kündigungsfrist", exact=True).fill("1")
+
+    expect(preview).to_be_hidden()
+    held[0].continue_()
+    expect(preview).to_have_text("Kündigen bis 30.11.2099.")
+
+
+def test_a_contract_with_nothing_open_stays_on_the_page(page: Page, program):
+    open_form(page, program)
+    fill_contract(page, "2099-12-31")
+    page.get_by_label("Danach").select_option(value="no")
+    page.get_by_role("button", name="Speichern").click()
+    page.get_by_role("button", name="Abhaken").click()
+
+    row = page.get_by_role("listitem")
+    expect(row).to_contain_text("Keine Frist offen")
+    expect(row.get_by_role("button")).to_have_text(["Ändern", "Gekündigt", "Löschen"])
+    page.reload()
+    page.get_by_role("button", name="Ändern").click()
+    expect(page.get_by_label("Name")).to_have_value("Strom")
+
+
+BROKEN_WORDS = """() => {
+    const broken = [];
+    const row = document.querySelector("li");
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const word of node.data.matchAll(/\\S+/g)) {
+            const range = document.createRange();
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            if (range.getClientRects().length > 1) broken.push(word[0]);
+        }
+    }
+    return broken;
+}"""
+
+
+def test_no_word_of_a_row_breaks_in_a_narrow_window(page: Page, program):
+    add_contract(page, program)
+
+    for width in range(320, 700, 5):
+        page.set_viewport_size({"width": width, "height": 600})
+        assert page.evaluate(BROKEN_WORDS) == [], width
+
+
+def test_a_narrow_window_does_not_scroll_sideways(page: Page, program):
+    add_contract(page, program)
+    expect(page.get_by_role("listitem").get_by_role("button")).to_have_count(4)
+
+    for width in range(250, 420, 10):
+        page.set_viewport_size({"width": width, "height": 600})
+        scrolled = page.evaluate("document.documentElement.scrollWidth")
+        assert scrolled <= width, width
