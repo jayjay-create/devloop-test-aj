@@ -1,0 +1,36 @@
+"""The real bridge: one run of the Swift helper for each call.
+
+This is the only module that starts the helper.
+"""
+
+import json
+import subprocess
+from pathlib import Path
+
+# The first request for access waits for a person to answer the prompt.
+ACCESS_TIMEOUT = 300
+
+
+class EventKitBridge:
+    def __init__(self, helper: Path, timeout: float = 60) -> None:
+        self._helper = helper
+        self._timeout = timeout
+
+    def call(self, request: dict) -> dict:
+        timeout = self._timeout
+        if request.get("op") == "request_access":
+            timeout = max(timeout, ACCESS_TIMEOUT)
+        try:
+            done = subprocess.run(
+                [self._helper],
+                input=json.dumps(request).encode(),
+                capture_output=True,
+                timeout=timeout,
+                check=True,
+            )
+            answer = json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            return {"ok": False, "error": "failed", "message": str(error)}
+        if not isinstance(answer, dict) or "ok" not in answer:
+            return {"ok": False, "error": "failed", "message": "unreadable answer"}
+        return answer
