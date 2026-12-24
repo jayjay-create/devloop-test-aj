@@ -196,6 +196,8 @@ def test_once_the_copy_is_renamed_the_new_data_is_copied(
     data_file.unlink()
     home = with_reminders(data_file, clock, icloud)
     home.add(ELECTRICITY)
+    # settled: the run after the rename has nothing of its own to save
+    home.run()
 
     copy_of(icloud).rename(copy_of(icloud).with_name("data old.json"))
     home.run()
