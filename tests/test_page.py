@@ -345,7 +345,12 @@ def test_deleting_twice_at_once_deletes_once(page: Page, program):
     asked = []
     page.on("request", lambda request: asked.append(request.method))
     dialogs = []
-    page.on("dialog", lambda dialog: (dialogs.append(dialog), dialog.accept()))
+
+    def accept(dialog):
+        dialogs.append(dialog)
+        dialog.accept()
+
+    page.on("dialog", accept)
 
     with page.expect_response("**/api/entries/*"):
         page.evaluate(
