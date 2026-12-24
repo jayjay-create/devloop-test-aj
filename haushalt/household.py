@@ -151,6 +151,13 @@ class Household:
             self._store.save(data)
         return self.wall()
 
+    def delete(self, entry_id: str) -> dict:
+        with self._lock:
+            data = self._store.load()
+            if data["entries"].pop(entry_id, None) is not None:
+                self._store.save(data)
+        return self.wall()
+
     def tick(self, ref: dict) -> dict:
         entry_id, key = _ref_from(ref)
         with self._lock:

@@ -40,6 +40,9 @@ function line(item) {
   if (item.can.includes("change")) {
     row.append(button("Ändern", () => openChange(item.ref.entry)));
   }
+  if (item.can.includes("delete")) {
+    row.append(button("Löschen", () => remove(item)));
+  }
   return row;
 }
 
@@ -71,6 +74,13 @@ async function write(control, method, url, body) {
   } finally {
     busy.delete(control);
   }
+}
+
+function remove(item) {
+  const control = `delete ${item.ref.entry}`;
+  if (busy.has(control)) return;
+  if (!confirm(`„${item.title}“ wirklich löschen?`)) return;
+  write(control, "DELETE", `/api/entries/${item.ref.entry}`);
 }
 
 function tick(ref) {

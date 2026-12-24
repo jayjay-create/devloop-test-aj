@@ -311,3 +311,58 @@ def test_a_form_opened_while_an_entry_is_fetched_is_left_alone(page: Page, progr
     page.wait_for_timeout(200)
 
     expect(page.get_by_label("Name")).to_have_value("neu getippt")
+
+
+def test_an_entry_is_deleted_after_asking(page: Page, program):
+    add_fixed(page, program)
+    delete = page.get_by_role("button", name="Löschen")
+    asked = []
+
+    def answer(dialog):
+        asked.append(dialog.message)
+        if len(asked) == 1:
+            dialog.dismiss()
+        else:
+            dialog.accept()
+
+    page.on("dialog", answer)
+    delete.click()
+    page.reload()
+    expect(page.get_by_role("listitem")).to_have_count(1)
+
+    delete.click()
+
+    expect(page.get_by_role("listitem")).to_have_count(0)
+    expect(page.get_by_role("button", name="Ersten Eintrag anlegen")).to_be_visible()
+    assert "Rauchmelder" in asked[0]
+
+
+def test_deleting_twice_at_once_deletes_once(page: Page, program):
+    add_fixed(page, program)
+    asked = []
+    page.on("request", lambda request: asked.append(request.method))
+    page.on("dialog", lambda dialog: dialog.accept())
+
+    with page.expect_response("**/api/entries/*"):
+        page.evaluate(
+            "const b = [...document.querySelectorAll('li button')]"
+            ".find((b) => b.textContent === 'Löschen');"
+            "b.click(); b.click();"
+        )
+
+    expect(page.get_by_role("listitem")).to_have_count(0)
+    assert asked.count("DELETE") == 1
+
+
+def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, program):
+    add_fixed(page, program)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Ändern").click()
+    page.get_by_label("Name").fill("halb geändert")
+
+    page.get_by_role("button", name="Löschen").click()
+    expect(page.get_by_role("listitem")).to_have_count(0)
+    page.get_by_role("button", name="Speichern").click()
+
+    expect(page.get_by_role("alert")).to_have_text("Den Eintrag gibt es nicht mehr.")
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")

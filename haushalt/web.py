@@ -86,6 +86,16 @@ class _Handler(BaseHTTPRequestHandler):
         household = self.server.household
         self._write(lambda: household.change(entry_id, json.loads(self._body())))
 
+    def do_DELETE(self) -> None:
+        if not self._may_write():
+            return
+        entry_id = self._entry_id()
+        if entry_id is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        household = self.server.household
+        self._write(lambda: household.delete(entry_id))
+
     def _entry_id(self) -> str | None:
         prefix = "/api/entries/"
         if not self.path.startswith(prefix):

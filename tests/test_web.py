@@ -251,3 +251,24 @@ def test_a_change_from_elsewhere_is_refused(server, data_file, header):
 
     assert status == 403
     assert data_file.read_bytes() == before
+
+
+def test_a_delete_answers_without_the_entry(server):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+
+    status, wall = call(server, "DELETE", path, own_headers(server))
+
+    assert (status, wall["empty"]) == (200, True)
+
+
+@pytest.mark.parametrize("header", ["Content-Type", "X-Haushalt", "Origin"])
+def test_a_delete_from_elsewhere_is_refused(server, data_file, header):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+    before = data_file.read_bytes()
+    headers = own_headers(server)
+    del headers[header]
+
+    status, _ = call(server, "DELETE", path, headers)
+
+    assert status == 403
+    assert data_file.read_bytes() == before

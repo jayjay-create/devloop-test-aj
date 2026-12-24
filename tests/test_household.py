@@ -417,3 +417,27 @@ def test_a_change_of_an_entry_that_is_gone_is_said(data_file, clock):
         home.change("e_none", SMOKE_DETECTOR)
 
     assert not data_file.exists()
+
+
+def test_a_deleted_entry_is_gone_from_the_wall(data_file, clock):
+    home = Household(data_file, clock)
+    home.add(CAR_INSPECTION)
+    [doomed] = [
+        item for item in items(home.add(SMOKE_DETECTOR)) if item["kind"] != "inspection"
+    ]
+
+    wall = home.delete(doomed["ref"]["entry"])
+
+    assert [item["title"] for item in items(wall)] == ["TÜV"]
+    assert [item["title"] for item in items(home.wall())] == ["TÜV"]
+    assert home.entry(doomed["ref"]["entry"]) is None
+
+
+def test_deleting_what_is_gone_changes_nothing(data_file, clock):
+    home = Household(data_file, clock)
+    add(home)
+    before = data_file.read_bytes()
+
+    home.delete("e_none")
+
+    assert data_file.read_bytes() == before

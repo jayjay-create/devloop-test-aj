@@ -59,7 +59,7 @@ def wall(entries: dict, today: date) -> dict:
             "due_text": date_text(due),
             "tone": tone(due, today),
             "label": None,
-            "can": ["tick", "change"],
+            "can": ["tick", "change", "delete"],
         }
         offset = (due.year - first.year) * 12 + due.month - first.month
         if offset < len(months):
