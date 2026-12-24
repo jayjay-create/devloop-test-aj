@@ -92,7 +92,8 @@ function mark(item) {
 function listed(item) {
   const row = document.createElement("li");
   const parts = texts(
-    ["due", item.due_text],
+    // without a date, the heading of the list says so
+    ["due", item.due && item.due_text],
     ["name", item.title],
     ["kind", item.kind_text],
     ["label", item.label],
@@ -215,7 +216,7 @@ function settle(text, offered) {
   find("status").textContent = text;
   find("status").hidden = false;
   find("facts").hidden = true;
-  for (const id of ["tick", "cancel", "delete"]) {
+  for (const id of ["tick", "cancel", "delete", "save"]) {
     if (!offered.includes(id)) find(id).hidden = true;
   }
 }
@@ -245,7 +246,7 @@ function tick() {
   const { ref } = shown;
   // Each occurrence is ticked on its own: a contract can show several.
   write(`tick ${ref.entry} ${ref.key}`, "POST", "/api/tick", ref, () =>
-    settle("Abgehakt.", ["cancel", "delete"]),
+    settle("Abgehakt.", ["cancel", "delete", "save"]),
   );
 }
 
@@ -321,6 +322,7 @@ function showForm(entry, item) {
   form.reset();
   showError("");
   showItem(item);
+  find("save").hidden = false;
   find("due-label").textContent = entry ? "Termin" : "Erster Termin";
   if (entry) fillForm(entry);
   filled = values();
@@ -392,7 +394,7 @@ function returnToForm(wanted) {
 }
 
 function openForm() {
-  if (form.hidden) showForm(null, null);
+  if (form.hidden || !typed()) showForm(null, null);
   else returnToForm(null);
 }
 

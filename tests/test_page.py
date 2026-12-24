@@ -414,10 +414,8 @@ def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, pr
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
     expect(page.get_by_role("status")).to_be_visible()
     expect(page.get_by_role("status")).to_have_text(GONE)
-    panel_button(page, "Speichern").click()
-
-    expect(page.get_by_role("alert")).to_have_text("Den Eintrag gibt es nicht mehr.")
-    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    # there is nothing to save it to
+    expect(panel_button(page, "Speichern")).to_be_hidden()
 
 
 def seed(data_file: Path, titles: list[str]) -> None:
@@ -921,7 +919,10 @@ def test_a_contract_with_nothing_open_stays_on_the_page(page: Page, program):
 
     row = page.get_by_role("listitem")
     expect(row).to_be_visible()
-    expect(row).to_contain_text("Keine Frist offen")
+    # the heading says it, so no row does
+    expect(page.get_by_role("heading", name="Keine Frist offen")).to_be_visible()
+    expect(row).to_contain_text("Strom")
+    expect(row).not_to_contain_text("Keine Frist offen")
     page.reload()
     open_entry(page, "Strom")
     expect(page.get_by_label("Name")).to_have_value("Strom")
@@ -1528,3 +1529,46 @@ def test_a_new_form_opened_while_an_entry_is_fetched_stays(
 
     expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("")
+
+
+def test_new_entry_over_an_untouched_panel_opens_the_empty_form(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    open_entry(page, "Alpha")
+
+    page.get_by_role("button", name="Neuer Eintrag").click()
+
+    expect(page.get_by_label("Name")).to_have_value("")
+    expect(page.locator("#form").get_by_role("heading")).to_have_text("Neuer Eintrag")
+    expect(page.get_by_role("alert")).to_be_hidden()
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("action", ["Löschen", "Gekündigt"])
+def test_a_panel_whose_entry_is_gone_offers_no_saving(
+    page: Page, program, data_file, action, elsewhere
+):
+    add_contract(page, program)
+    open_entry(page, "Strom")
+    page.get_by_label("Name").fill("halb geändert")
+    page.on("dialog", lambda dialog: dialog.accept())
+    if elsewhere:
+        seed(data_file, ["Alpha"])
+
+    panel_button(page, action).click()
+
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text(GONE)
+    expect(panel_button(page, "Speichern")).to_be_hidden()
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_be_editable()
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    # the next form saves again
+    panel_button(page, "Schließen").click()
+    # which of the two the wall offers depends on what is left on it
+    page.get_by_role(
+        "button", name=re.compile("Neuer Eintrag|Ersten Eintrag anlegen")
+    ).click()
+    expect(panel_button(page, "Speichern")).to_be_visible()
