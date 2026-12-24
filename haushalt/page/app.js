@@ -485,6 +485,7 @@ async function openChange(item) {
   const id = item.ref.entry;
   asked += 1;
   const sent = asked;
+  const at = drawn;
   const seen = opening;
   if (!form.hidden && id === edited?.id) {
     // another occurrence of the same entry: the fields stay as they are
@@ -506,8 +507,11 @@ async function openChange(item) {
       returnToForm(id);
       return;
     }
-    if (entry) showForm(entry, item);
-    else if (response.status === 404) await sayGone();
+    if (entry) {
+      showForm(entry, item);
+      // a look drew while the entry was fetched: `item` may be of before it
+      if (at !== drawn) await catchUp(JSON.parse(onScreen));
+    } else if (response.status === 404) await sayGone();
     else showProblems(["Der Eintrag lässt sich nicht lesen."]);
   } catch {
     showProblems([NO_ANSWER]);
@@ -657,13 +661,59 @@ function refreshPanel(wall, entry) {
   }
 }
 
-// The entry the open panel changes, as it is now; null: it is not there.
+// The entry the open panel changes, as it is now; null: it is not there,
+// undefined: it cannot be read now.
 async function fetchEdited() {
   const response = await fetch(`/api/entries/${edited.id}`);
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error("the entry cannot be read");
+  if (!response.ok) return undefined;
   const entry = await response.json();
   return entry.ended ? null : entry;
+}
+
+// A press moves nothing from under the pointer: what a look found waits for
+// its end.
+let held = false;
+const waiting = [];
+
+function release() {
+  if (!held) return;
+  held = false;
+  // not before the click of this release has reached its target
+  setTimeout(() => {
+    for (const go of waiting.splice(0)) go();
+  });
+}
+
+document.addEventListener("pointerdown", () => (held = true), true);
+document.addEventListener("pointerup", release, true);
+document.addEventListener("pointercancel", release, true);
+// where the release never reaches the page
+window.addEventListener("blur", release);
+document.addEventListener("pointermove", (event) => {
+  if (event.buttons === 0) release();
+});
+
+// Whether the open panel still has to catch up with what was drawn.
+let behind = false;
+
+async function pressEnds() {
+  while (held) await new Promise((go) => waiting.push(go));
+}
+
+// Brings the open panel up to what `wall`, just drawn, shows.
+async function catchUp(wall) {
+  behind = false;
+  if (form.hidden || !edited) return;
+  // until the entry and the wall are both read, a later look tries again
+  behind = true;
+  if (unreadable(wall)) return;
+  const [seen, mine] = [opening, drawn];
+  const entry = await fetchEdited();
+  await pressEnds();
+  if (entry === undefined || seen !== opening || mine !== drawn) return;
+  behind = false;
+  if (!form.hidden) refreshPanel(wall, entry);
 }
 
 // Draws what was ticked on the iPhone meanwhile. It draws only what is new,
@@ -675,6 +725,7 @@ async function look() {
     const response = await fetch("/api/wall");
     const wall = await response.json();
     const news = JSON.stringify(wall);
+    await pressEnds();
     if (before !== drawn) return;
     // the server answers again
     const silent = find("problems").textContent === NO_ANSWER;
@@ -683,11 +734,7 @@ async function look() {
     if (silent || said !== JSON.stringify(wall.problems)) {
       showProblems(wall.problems.map((problem) => problem.text));
     }
-    if (news === onScreen) return;
-    const seen = opening;
-    const open = !form.hidden && edited;
-    const entry = open ? await fetchEdited() : null;
-    if (before !== drawn) return;
+    if (news === onScreen && !behind) return;
     const focused = document.activeElement?.dataset.ref;
     const place = focused
       ? buttonsOf(focused).indexOf(document.activeElement)
@@ -699,7 +746,7 @@ async function look() {
     if (focused && !document.activeElement?.dataset.ref) {
       buttonsOf(focused)[place]?.focus({ preventScroll: true });
     }
-    if (open && seen === opening && !form.hidden) refreshPanel(wall, entry);
+    await catchUp(wall);
   } catch {
     // no news; a write says it where the server does not answer
   }

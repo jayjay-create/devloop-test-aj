@@ -176,6 +176,15 @@ def test_it_listens_on_the_loopback_address_only(monkeypatch, data_file, clock):
     assert asked == [("127.0.0.1", 8737)]
 
 
+def test_an_entry_that_cannot_be_read_is_not_called_gone(server, data_file):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+    data_file.write_text("{", encoding="utf-8")
+
+    status, _ = call(server, "GET", path, own_headers(server))
+
+    assert status == 409
+
+
 @pytest.mark.parametrize(
     "path", ["/api/entries/e_none", "/nothing", "/../household.py", "/%2e%2e/web.py"]
 )

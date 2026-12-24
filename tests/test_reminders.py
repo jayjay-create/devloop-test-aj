@@ -1715,6 +1715,69 @@ def test_a_tick_on_a_reminder_already_moved_ticks_the_new_date(
     assert dues(home) == {"Filter": "2027-06-26"}
 
 
+@pytest.mark.parametrize("run_between", [False, True])
+@pytest.mark.parametrize(
+    ("how", "retitled", "counted"),
+    [
+        ("refused", True, False),
+        ("lost answer", False, True),
+    ],
+)
+def test_a_tick_after_a_date_moved_within_the_same_reminder_day(
+    home_with, data_file, how, retitled, counted, run_between
+):
+    home, failing, bridge = home_with
+    home.add(job(due="2026-12-27", lead=14))
+    home.run()
+    home.change(ref_of(home, "Filter")["entry"], job(due="2026-12-29", lead=14))
+    before = the_item(bridge)["due"]
+    failing.how = how
+    run_until_it_dies(home)
+    assert the_item(bridge)["due"] == before
+    if retitled:
+        the_item(bridge)["title"] = "mein Titel"
+    if run_between:
+        failing.how = how
+        run_until_it_dies(home)
+    failing.how = None
+    phone_tick(the_item(bridge), "2026-12-24")
+
+    home.run()
+    home.run()
+
+    assert dues(home) == {"Filter": "2027-06-24" if counted else "2026-12-29"}
+
+
+def test_a_tick_counts_where_the_item_showed_the_date_before_a_refused_write(
+    home_with,
+):
+    home, failing, bridge = home_with
+    home.add(job())
+    home.run()
+    entry_id = ref_of(home, "Filter")["entry"]
+    home.change(entry_id, job(due="2027-01-03"))
+    failing.how = "refused"
+    run_until_it_dies(home)
+    # back to the date the reminder still shows, with another note to write
+    home.change(entry_id, job(note="Dach"))
+    failing.how = "refused"
+    run_until_it_dies(home)
+    assert the_item(bridge)["notes"].splitlines()[0] == "Keller"
+    failing.how = None
+    the_item(bridge)["title"] = "mein Titel"
+    phone_tick(the_item(bridge), "2026-12-24")
+
+    home.run()
+
+    assert dues(home) == {"Filter": "2027-06-24"}
+
+
+@pytest.fixture
+def home_with(data_file, clock, bridge):
+    failing = SaveFails(bridge)
+    return Household(data_file, clock, OwnList(failing)), failing, bridge
+
+
 # The reminder of the month, which says that the tool runs.
 
 
@@ -1729,16 +1792,34 @@ def draft_of(kind: str, moved: int = 0, title: str | None = None) -> dict:
     return {**draft, "title": title} if title else draft
 
 
-@pytest.mark.parametrize("then", ["refused", "crash before", "refused twice", "ticked"])
-@pytest.mark.parametrize("how", [*LANDING, *NOT_LANDING])
-@pytest.mark.parametrize("old", ["create", "title", "date"])
-@pytest.mark.parametrize("kind", ["job", "contract"])
+# What happens after the date moved, before and with the tick.
+THEN = (
+    "refused",
+    "crash before",
+    "refused twice",
+    "ticked",
+    "retitled",
+    "retitled, then a run",
+)
+# A reminder that was never created cannot be touched before the next run.
+CASES = [
+    (kind, old, how, then)
+    for kind in ("job", "contract")
+    for old in ("create", "title", "date")
+    for how in (*LANDING, *NOT_LANDING)
+    for then in THEN
+    if not (
+        old == "create"
+        and how in NOT_LANDING
+        and then in ("ticked", "retitled", "retitled, then a run")
+    )
+]
+
+
+@pytest.mark.parametrize(("kind", "old", "how", "then"), CASES)
 def test_what_was_written_for_the_former_date_says_nothing_about_the_new_one(
     data_file, clock, bridge, kind, old, how, then
 ):
-    if old == "create" and how in NOT_LANDING and then == "ticked":
-        pytest.skip("there is no reminder to tick")
-
     class Meanwhile(SaveFails):
         fetched: int | None = None
 
@@ -1776,6 +1857,12 @@ def test_what_was_written_for_the_former_date_says_nothing_about_the_new_one(
     else:
         for _ in range(2 if then == "refused twice" else 1):
             failing.how = "crash before" if then == "crash before" else "refused"
+            run_until_it_dies(home)
+        if then.startswith("retitled"):
+            for item in own_items(bridge):
+                item["title"] = "mein Titel"
+        if then == "retitled, then a run":
+            failing.how = "refused"
             run_until_it_dies(home)
         failing.how = None
         for item in own_items(bridge):

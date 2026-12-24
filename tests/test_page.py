@@ -1969,6 +1969,13 @@ def test_a_look_that_finds_nothing_new_draws_nothing_again(page: Page, phone):
     with serving(phone.household) as address:
         page.goto(address)
         expect(entry(page, "Filter").first).to_be_visible()
+        # The page arranges the planner once more when its size is first
+        # reported; an observer made later is told after the page's own.
+        page.evaluate(
+            "new Promise(done => new ResizeObserver((_, own) => {"
+            " own.disconnect(); done(); })"
+            ".observe(document.getElementById('days')))"
+        )
         page.evaluate(
             "window.drawn = 0;"
             "new MutationObserver(list => window.drawn += list.length).observe("
@@ -2242,3 +2249,201 @@ def until_held(page: Page, held: list) -> None:
             return
         page.wait_for_timeout(50)
     raise AssertionError("the page asked for nothing")
+
+
+def spoil(data_file: Path) -> str:
+    """Make the data file unreadable; returns what it held."""
+    held = data_file.read_text(encoding="utf-8")
+    data_file.write_text("{", encoding="utf-8")
+    return held
+
+
+def open_with_a_note(page: Page, phone, address: str) -> None:
+    page.set_viewport_size({"width": 1600, "height": 900})
+    page.goto(address)
+    open_entry(page, "Sieb")
+    page.get_by_label("Notiz").fill("Keller")
+
+
+def saves_the_note(page: Page, phone) -> None:
+    """The open panel still works: it saves what was typed into it."""
+    holds(page.get_by_label("Notiz"), "Keller")
+    expect(page.locator("#status")).to_be_hidden()
+    panel_button(page, "Speichern").click()
+    expect(page.locator("#form")).to_be_hidden()
+    wall = phone.household.wall()
+    [sieb] = [i for i in wall["tiles"] if i["title"] == "Sieb"]
+    assert phone.household.entry(sieb["ref"]["entry"])["note"] == "Keller"
+
+
+def test_an_unreadable_data_file_does_not_call_the_open_entry_gone(
+    page: Page, phone, data_file
+):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held = spoil(data_file)
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_be_visible()
+        expect(page.locator("#problems")).to_contain_text("nicht lesbar")
+        says(page.locator("#form-title"), "Sieb")
+        expect(page.locator("#status")).to_be_hidden()
+        holds(page.get_by_label("Notiz"), "Keller")
+        data_file.write_text(held, encoding="utf-8")
+
+        come_back(page)
+
+        expect(tiles(page)).to_be_visible()
+        saves_the_note(page, phone)
+
+
+def test_a_panel_is_refreshed_once_its_entry_can_be_read_again(page: Page, phone):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        phone.tick("Sieb")
+        # the wall is read, the entry a moment later is not
+        page.route(
+            "**/api/entries/*",
+            lambda route: route.fulfill(status=409, json={}),
+            times=1,
+        )
+
+        come_back(page)
+
+        shows_the_next_date(page, "Sieb")
+        expect(page.locator("#status")).to_be_hidden()
+
+        come_back(page)
+
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")
+        holds(page.get_by_label("Notiz"), "Keller")
+
+
+def test_a_wall_that_cannot_be_read_says_nothing_about_the_open_date(
+    page: Page, phone, data_file
+):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held = spoil(data_file)
+        unreadable_wall = phone.household.wall()
+        data_file.write_text(held, encoding="utf-8")
+        # the file was unreadable for the wall and fine right after
+        page.route(
+            "**/api/wall",
+            lambda route: route.fulfill(json=unreadable_wall),
+            times=1,
+        )
+
+        come_back(page)
+
+        expect(page.locator("#problems")).to_contain_text("nicht lesbar")
+        expect(page.locator("#status")).to_be_hidden()
+
+        come_back(page)
+
+        saves_the_note(page, phone)
+
+
+def press_on_the_second_tile(page: Page, phone) -> tuple[str, str]:
+    """Hold the button down on a tile while a look finds the one before it ticked.
+
+    Returns the titles: the one ticked, the one pressed.
+    """
+    expect(tiles(page).locator(".tile")).to_have_count(2)
+    ticked, pressed = tiles(page).locator(".name").all_inner_texts()
+    box = box_of(tiles(page).locator(".tile").nth(1).locator("button"))
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    phone.tick(ticked)
+    come_back(page)
+    # nothing is drawn under the pointer
+    says(tiles(page).locator(".tile").first.locator(".countdown"), "heute")
+    says(tiles(page).locator(".tile").first.locator(".name"), ticked)
+    return ticked, pressed
+
+
+def test_a_look_under_a_held_button_does_not_take_the_click(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, pressed = press_on_the_second_tile(page, phone)
+        page.evaluate(
+            "addEventListener('click', () => window.firstAtClick ="
+            " document.querySelector('#tiles .name').textContent, true)"
+        )
+
+        page.mouse.up()
+
+        # the click reaches the page as it was pressed
+        assert page.evaluate("window.firstAtClick") == ticked
+        says(page.locator("#form-title"), pressed)
+        shows_the_next_date(page, ticked)
+
+
+# A release outside the window arrives as `pointerup`; these are the ways a
+# press ends without one.
+NO_POINTERUP = {
+    "pointercancel": "document.body.dispatchEvent("
+    "new PointerEvent('pointercancel', {bubbles: true}))",
+    "the window loses the focus": "window.dispatchEvent(new Event('blur'))",
+    "the release never arrived": "document.body.dispatchEvent("
+    "new PointerEvent('pointermove', {bubbles: true, buttons: 0}))",
+}
+
+
+@pytest.mark.parametrize("end", NO_POINTERUP)
+def test_a_press_that_ends_without_a_release_does_not_hold_drawing(
+    page: Page, phone, end
+):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, _ = press_on_the_second_tile(page, phone)
+
+        page.evaluate(NO_POINTERUP[end])
+
+        shows_the_next_date(page, ticked)
+
+
+def test_a_release_outside_the_window_draws(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        page.goto(address)
+        ticked, _ = press_on_the_second_tile(page, phone)
+        page.mouse.move(-20, -20)
+
+        page.mouse.up()
+
+        shows_the_next_date(page, ticked)
+        expect(page.locator("#form")).to_be_hidden()
+
+
+def test_a_panel_is_not_refreshed_under_a_held_button(page: Page, phone):
+    phone.add("Sieb")
+    with serving(phone.household) as address:
+        open_with_a_note(page, phone, address)
+        held: list[Route] = []
+        page.route("**/api/entries/*", held.append)
+        phone.tick("Sieb")
+        come_back_to = "window.dispatchEvent(new Event('focus'))"
+        with page.expect_request("**/api/entries/*"):
+            page.evaluate(come_back_to)
+        while not held:
+            page.wait_for_timeout(10)
+        page.mouse.move(5, 5)
+        page.mouse.down()
+        with page.expect_response("**/api/entries/*"):
+            held[0].continue_()
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("#status")).to_be_hidden()
+
+        page.mouse.up()
+
+        says(page.locator("#status"), "Dieser Termin ist nicht mehr offen.")

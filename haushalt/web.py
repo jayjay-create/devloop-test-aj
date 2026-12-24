@@ -50,16 +50,25 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/api/wall":
             self._json(HTTPStatus.OK, household.wall())
         elif (entry_id := self._entry_id()) is not None:
-            entry = household.entry(entry_id)
-            if entry is None:
-                self.send_error(HTTPStatus.NOT_FOUND)
-            else:
-                self._json(HTTPStatus.OK, entry)
+            self._read(household, entry_id)
         elif self.path in FILES:
             name, content_type = FILES[self.path]
             self._reply(HTTPStatus.OK, content_type, (PAGE / name).read_bytes())
         else:
             self.send_error(HTTPStatus.NOT_FOUND)
+
+    def _read(self, household: Household, entry_id: str) -> None:
+        try:
+            entry = household.entry(entry_id)
+        except Unreadable:
+            self._json(
+                HTTPStatus.CONFLICT, {"error": "Die Datendatei ist nicht lesbar."}
+            )
+            return
+        if entry is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+        else:
+            self._json(HTTPStatus.OK, entry)
 
     def do_POST(self) -> None:
         if not self._may_write():

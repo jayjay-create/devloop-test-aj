@@ -316,8 +316,8 @@ def _reached(pending: dict | None, item: Seen) -> bool:
     moved = _moved_date_says(pending, item)
     if moved is not None:
         return moved
-    held = pending["held_title"]
-    return pending["title"] == held or item.title != held
+    # Another title than before is no sign: the user may have typed it.
+    return pending["title"] in (pending["held_title"], item.title)
 
 
 def ticked(
@@ -644,7 +644,10 @@ def _open(
     content = Content(reminder_title(entry, due, missed), entry["note"], at)
     written = (record["title"], record["note"], item.due)
     if written == (content.title, content.note, content.due):
-        record.pop("moved", None)
+        # `title` may be inferred from what the user typed; only the item
+        # itself shows that it is no longer about the date before.
+        if item.title == content.title:
+            record.pop("moved", None)
         return None
     record["pending"] = _pending(content, item)
     return Update(rid, content, record.get("moved", False))

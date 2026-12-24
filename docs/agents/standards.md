@@ -44,3 +44,5 @@ The rules of this project beyond what a tool enforces.
   is read as evidence about the new one.
 - Each condition that keeps the tool from removing or forgetting an item it wrote
   has a test that goes red without it.
+- A read that fails is not answered as if the thing did not exist.
+- While a pointer button is down, the page draws nothing on its own.

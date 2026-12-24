@@ -631,10 +631,8 @@ class Household:
         }
 
     def entry(self, entry_id: str) -> dict | None:
-        try:
-            entry = self._store.load()["entries"].get(entry_id)
-        except Unreadable:
-            return None
+        """The entry, or None where there is none. Raises `Unreadable`."""
+        entry = self._store.load()["entries"].get(entry_id)
         if entry is None or entry.get("ended") is not None:
             return None
         return {"id": entry_id, **entry}
