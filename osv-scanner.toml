@@ -1,0 +1,30 @@
+# Development tool only: both packages come with semgrep, which pins them, and
+# neither is part of the program. Take each out once semgrep allows the fix.
+
+[[IgnoredVulns]]
+id = "GHSA-5h93-6whr-6q8j"
+reason = "mcp, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-84m7-p3x7-pcfv"
+reason = "mcp, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-qx49-fqc8-xw99"
+reason = "mcp, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-rwrf-2pqf-9j8j"
+reason = "mcp, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-w4fh-qvv9-3v23"
+reason = "mcp, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-53pm-wgxf-c6qf"
+reason = "wcmatch, pinned by semgrep, development only"
+
+[[IgnoredVulns]]
+id = "GHSA-5fhc-4v76-7q52"
+reason = "wcmatch, pinned by semgrep, development only"

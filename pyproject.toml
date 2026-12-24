@@ -13,6 +13,13 @@ pythonpath = ["."]
 
 [dependency-groups]
 dev = [
+    "mypy>=2.5.0",
     "pytest>=9.2.0",
     "pytest-playwright>=0.10.0",
+    "ruff>=0.17.8",
+    "semgrep>=1.190.0",
 ]
+
+[tool.mypy]
+files = ["haushalt", "tests"]
+check_untyped_defs = true
