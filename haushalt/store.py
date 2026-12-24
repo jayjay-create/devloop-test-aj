@@ -17,6 +17,10 @@ from haushalt.plan import (
 )
 
 
+class NotSaved(OSError):
+    """The data file cannot be written."""
+
+
 class Unreadable(Exception):
     """The data file is there but cannot be understood. Nothing may replace it."""
 
@@ -66,7 +70,16 @@ def _check_ledger(data: dict) -> None:
     for record in data["reminders"].values():
         if record["state"] not in STATES:
             raise ValueError("unknown state of a reminder")
-        fields = ("entry", "key", "item_id", "title", "note", "missing_since")
+        fields = (
+            "entry",
+            "key",
+            "item_id",
+            "title",
+            "note",
+            "new_title",
+            "new_note",
+            "missing_since",
+        )
         texts += [record[field] for field in fields]
     if not all(text is None or isinstance(text, str) for text in texts):
         raise TypeError("the ledger holds text or nothing")
@@ -128,14 +141,26 @@ class Store:
             raise Unreadable(str(self._path)) from error
 
     def save(self, data: dict) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+        self._write(data, self._path)
+
+    def probe(self, data: dict) -> None:
+        """Raise where `save` would fail; the data file is not touched."""
+        beside = self._path.with_name(f"{self._path.name}.probe")
+        self._write(data, beside)
+        beside.unlink(missing_ok=True)
+
+    def _write(self, data: dict, target: Path) -> None:
         try:
-            with os.fdopen(handle, "w", encoding="utf-8") as file:
-                json.dump(data, file, ensure_ascii=False, indent=2)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, self._path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temporary = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as file:
+                    json.dump(data, file, ensure_ascii=False, indent=2)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(temporary, target)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+        except OSError as error:
+            raise NotSaved(str(self._path)) from error

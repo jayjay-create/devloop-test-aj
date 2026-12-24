@@ -26,11 +26,12 @@ def main() -> None:
         "--helper", type=Path, help="built Swift helper, to remind in Reminders"
     )
     arguments = parser.parse_args()
-    reminders = None
+    reminders = helper = None
     if arguments.helper is not None:
         # resolved: a bare name would be looked up in PATH
-        reminders = OwnList(EventKitBridge(arguments.helper.resolve()))
-    household = Household(arguments.data, SystemClock(), reminders)
+        helper = arguments.helper.resolve()
+        reminders = OwnList(EventKitBridge(helper))
+    household = Household(arguments.data, SystemClock(), reminders, helper)
     try:
         server = create_server(household, arguments.port)
     except OSError as error:

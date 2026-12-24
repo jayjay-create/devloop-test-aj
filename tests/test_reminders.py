@@ -2,10 +2,12 @@
 
 import copy
 import json
+import os
 import random
 import threading
 from contextlib import contextmanager, nullcontext
 from datetime import date, time, timedelta
+from pathlib import Path
 
 import pytest
 from drafts import CAR_INSPECTION, ELECTRICITY, SMOKE_DETECTOR, items_of
@@ -953,19 +955,6 @@ def test_a_write_made_during_a_run_gets_a_run_of_its_own(home, bridge):
         assert titles(bridge) == ["Filter (fällig 30.12.2026)"]
 
 
-def test_without_access_the_page_says_where_it_is_granted(home, bridge):
-    bridge.access = False
-
-    home.run()
-
-    [problem] = home.wall()["problems"]
-    assert (
-        "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen"
-        in (problem["text"])
-    )
-    assert "fragt nicht selbst" in problem["text"]
-
-
 def test_the_warning_of_two_alike_says_what_to_do_and_that_helps(home, bridge):
     home.add(job())
     home.run()
@@ -1032,3 +1021,206 @@ def test_an_impossible_lead_makes_the_file_unreadable(home, data_file, lead):
     home.run()
 
     assert codes(home) == ["data_unreadable"]
+
+
+def title_for(due: str) -> str:
+    return f"Filter (fällig {date.fromisoformat(due):%d.%m.%Y})"
+
+
+@pytest.mark.parametrize("later_change", [False, True], ids=["same", "new date"])
+@pytest.mark.parametrize("typed", [False, True], ids=["untouched", "typed"])
+@pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
+@pytest.mark.parametrize("lost", ["create", "update"])
+def test_after_a_lost_write_title_and_note_follow_the_entry(
+    data_file, clock, bridge, lost, landed, typed, later_change
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    due, note = "2026-12-30", "Keller"
+    if lost == "update":
+        home.run()
+        due, note = "2027-01-03", "Dach"
+        home.change(entry, job(due=due, note=note))
+    # ensure_list, fetch, the look before writing, then the save
+    flaky.left, flaky.after = 4, landed
+    with pytest.raises(Crash):
+        home.run()
+    # what was never created cannot be typed into
+    typed = typed and bool(own_items(bridge))
+    if typed:
+        item = the_item(bridge)
+        item["title"] = "mein Titel"
+        item["notes"] = f"von Hand\n{item['notes']}"
+    home = Household(data_file, clock, OwnList(bridge))
+    if later_change:
+        due, note = "2027-01-10", "Speicher"
+        home.change(entry, job(due=due, note=note))
+
+    home.run()
+    home.run()
+
+    item = the_item(bridge)
+    # a typed title stays until the tool's own title changes
+    stays = typed and not later_change
+    assert item["title"] == ("mein Titel" if stays else title_for(due))
+    by_hand = ["von Hand"] if typed else []
+    lines = item["notes"].splitlines()[:-1]  # the last one is the marker
+    assert sorted(lines) == sorted([note, *by_hand])
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
+def test_a_note_taken_back_after_a_lost_write_is_taken_back(
+    data_file, clock, bridge, landed
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job())
+    [entry] = stored(data_file)["entries"]
+    home.run()
+    home.change(entry, job(note="Dach"))
+    flaky.left, flaky.after = 4, landed
+    with pytest.raises(Crash):
+        home.run()
+
+    home = Household(data_file, clock, OwnList(bridge))
+    home.change(entry, job(note="Keller"))
+    home.run()
+
+    assert the_item(bridge)["notes"].splitlines()[:-1] == ["Keller"]
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
+def test_a_deadline_passed_after_a_lost_create_is_called_missed(
+    data_file, clock, bridge, landed
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(ELECTRICITY)
+    clock.day = date(2027, 8, 19)
+    flaky.left, flaky.after = 4, landed
+    with pytest.raises(Crash):
+        home.run()
+
+    on(clock, Household(data_file, clock, OwnList(bridge)), "2027-10-02")
+
+    assert MISSED_TITLE in titles(bridge)
+
+
+def lists_of_the_tool(bridge) -> int:
+    return sum(f["title"] == "Haushalt (Tool)" for f in bridge.lists.values())
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["first list", "list deleted"])
+def test_no_list_is_made_while_the_data_folder_cannot_be_written(
+    home, bridge, data_file, gone
+):
+    home.add(job())
+    if gone:
+        home.run()
+        bridge.lists.clear()
+    data_file.parent.chmod(0o500)
+    try:
+        for _ in range(3):
+            home.run()
+        assert lists_of_the_tool(bridge) == 0
+        [problem] = home.wall()["problems"]
+        assert problem["code"] == "data_not_saved"
+        assert str(data_file) in problem["text"]
+        assert "Schreibrechte" in problem["text"]
+    finally:
+        data_file.parent.chmod(0o700)
+
+    home.run()
+
+    assert lists_of_the_tool(bridge) == 1
+    assert codes(home) == []
+
+
+def test_a_list_whose_id_could_not_be_saved_is_used_again(
+    home, bridge, data_file, monkeypatch
+):
+    home.add(job())
+    replace = os.replace
+
+    def refuse_the_data_file(source, target):
+        if target == data_file:
+            raise OSError("locked")
+        replace(source, target)
+
+    monkeypatch.setattr("haushalt.store.os.replace", refuse_the_data_file)
+    for _ in range(3):
+        home.run()
+    assert lists_of_the_tool(bridge) == 1
+    assert codes(home) == ["data_not_saved"]
+    monkeypatch.undo()
+
+    home.run()
+
+    assert lists_of_the_tool(bridge) == 1
+    assert stored(data_file)["list"]["id"] in bridge.lists
+
+
+class Answering:
+    """A bridge that refuses everything with one code."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def call(self, request: dict) -> dict:
+        return {"ok": False, "error": self.code, "message": "x"}
+
+
+@pytest.mark.parametrize(
+    ("code", "said"),
+    [
+        ("no_account", ["iCloud", "Systemeinstellungen"]),
+        ("no_helper", ["/opt/my tools/reminders", "--helper", "environment.md"]),
+        ("failed", ["Ausgabe des Servers", "starte den Server neu"]),
+        (
+            "no_access",
+            [
+                """echo '{"op":"request_access"}' | '/opt/my tools/reminders'""",
+                "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen",
+            ],
+        ),
+    ],
+)
+def test_each_failure_says_what_to_do(data_file, clock, code, said):
+    home = Household(
+        data_file,
+        clock,
+        OwnList(Answering(code)),
+        helper=Path("/opt/my tools/reminders"),
+    )
+
+    home.run()
+
+    [problem] = home.wall()["problems"]
+    for part in said:
+        assert part in problem["text"]
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("Keller", ""), ("Dach\nKeller", "Keller"), ("Keller", "Keller\nDach")],
+    ids=["emptied", "shortened", "lengthened"],
+)
+def test_a_lost_write_of_a_note_leaves_exactly_the_new_one(
+    data_file, clock, bridge, old, new, landed
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job(note=old))
+    [entry] = stored(data_file)["entries"]
+    home.run()
+    home.change(entry, job(note=new))
+    flaky.left, flaky.after = 4, landed
+    with pytest.raises(Crash):
+        home.run()
+
+    Household(data_file, clock, OwnList(bridge)).run()
+
+    assert the_item(bridge)["notes"].splitlines()[:-1] == new.splitlines()

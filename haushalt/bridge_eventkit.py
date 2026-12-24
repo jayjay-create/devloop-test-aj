@@ -38,7 +38,10 @@ class EventKitBridge:
                 timeout=timeout,
                 check=True,
             )
-        except (OSError, subprocess.SubprocessError) as error:
+        except OSError as error:
+            # not started at all: the path to the helper is wrong
+            return {"ok": False, "error": "no_helper", "message": str(error)}
+        except subprocess.SubprocessError as error:
             return _failed(str(error), getattr(error, "stderr", None))
         try:
             answer = json.loads(done.stdout)

@@ -14,6 +14,7 @@ from haushalt.ownlist import (
     Op,
     Seen,
     Update,
+    note_landed,
 )
 
 CONTRACT = "cancellation"
@@ -304,6 +305,7 @@ def wall(entries: dict, today: date) -> dict:
 def retire(record: dict, state: str) -> None:
     """Take a reminder out of `open`: no date of its occurrence stays with it."""
     record.update(state=state, key=None, title=None, note=None, missing_since=None)
+    record.update(new_title=None, new_note=None)
 
 
 @dataclass(frozen=True)
@@ -429,12 +431,30 @@ def reminders(
             "item_id": None,
             "title": None,
             "note": None,
+            "new_title": None,
+            "new_note": None,
             "missing_since": None,
         }
         op = _open(rid, records[rid], None, entries, opens, now)
         assert op is not None
         ops.append(op)
     return ops, warnings
+
+
+def _settle(rid: str, record: dict, item: Seen) -> None:
+    """Find out what became of a write whose result never got here.
+
+    `title` and `note` are what was last written, `new_title` and `new_note`
+    what was about to be. An item that still holds the former was not written.
+    Any other title is the new one or the user's: the new one counts as written,
+    so a title of theirs stays until the tool's own changes.
+    """
+    title, note = record["new_title"], record["new_note"]
+    if title is not None and item.title != record["title"]:
+        record["title"] = title
+    if note is not None and note_landed(item.notes, rid, record["note"], note):
+        record["note"] = note
+    record.update(new_title=None, new_note=None)
 
 
 def _open(
@@ -461,8 +481,10 @@ def _open(
         content = Content(
             reminder_title(entry, due, missed), entry["note"], _due(day, None, now)
         )
+        record.update(new_title=content.title, new_note=content.note)
         return Create(rid, content)
     record["missing_since"] = None
+    _settle(rid, record, item)
     # Ticked in Reminders: it stays as it is.
     if item.completed:
         return None
@@ -471,4 +493,5 @@ def _open(
     written = (record["title"], record["note"], item.due)
     if written == (content.title, content.note, content.due):
         return None
+    record.update(new_title=content.title, new_note=content.note)
     return Update(rid, content)

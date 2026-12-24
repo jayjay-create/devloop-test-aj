@@ -81,7 +81,15 @@ def test_a_created_reminder_carries_the_marker_twice_and_is_read_back(
     assert item["notes"] == f"Keller\n{MARKER}"
     listing = own.fetch(tool, {"r_1": kept})
     assert listing.seen == [
-        Seen("r_1", "Filter wechseln", "2027-01-05T09:00", False, None, item_id)
+        Seen(
+            "r_1",
+            "Filter wechseln",
+            "2027-01-05T09:00",
+            False,
+            None,
+            item_id,
+            f"Keller\n{MARKER}",
+        )
     ]
     assert listing.duplicates == frozenset()
 

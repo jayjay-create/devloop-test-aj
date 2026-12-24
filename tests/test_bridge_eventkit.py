@@ -45,7 +45,9 @@ def test_the_request_goes_in_and_the_answer_comes_out_as_json(tmp_path):
 def test_a_helper_that_fails_gives_an_error_answer(tmp_path, body):
     path = tmp_path / "helper" if body is None else helper(tmp_path, body)
     answer = EventKitBridge(path, timeout=1).call({"op": "fetch"})
-    assert (answer["ok"], answer["error"]) == (False, "failed")
+    # one that cannot be started is a matter of its path, and is told apart
+    code = "no_helper" if body is None else "failed"
+    assert (answer["ok"], answer["error"]) == (False, code)
 
 
 STARTERS = ("subprocess", "multiprocessing", "pty")
