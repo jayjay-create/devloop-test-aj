@@ -132,6 +132,12 @@ class Household:
         return self.wall()
 
     def change(self, entry_id: str, draft: dict) -> dict:
+        """Store what the form holds for an entry.
+
+        `draft` may carry `seen_due`, the date the form was opened with: where
+        `first_due` still equals it, the date was not typed, and the entry keeps
+        the date it has by now.
+        """
         entry = _entry_from(draft)
         with self._lock:
             data = self._store.load()

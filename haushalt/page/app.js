@@ -54,33 +54,37 @@ function button(text, action) {
   return control;
 }
 
-// The controls whose write is running; each starts no second one.
+async function send(method, url, body) {
+  const response = await fetch(url, {
+    method,
+    headers: WRITE_HEADERS,
+    body: JSON.stringify(body),
+  });
+  return { response, answer: await response.json() };
+}
+
+// The controls whose write is running, by key; each starts no second one.
 const busy = new Set();
 
-async function write(control, method, url, body) {
-  if (busy.has(control)) return;
-  busy.add(control);
+async function write(key, method, url, body) {
+  if (busy.has(key)) return;
+  busy.add(key);
   try {
-    const response = await fetch(url, {
-      method,
-      headers: WRITE_HEADERS,
-      body: JSON.stringify(body),
-    });
-    const answer = await response.json();
+    const { response, answer } = await send(method, url, body);
     if (response.ok) render(answer);
     else showProblems([answer.error]);
   } catch {
     showProblems([NO_ANSWER]);
   } finally {
-    busy.delete(control);
+    busy.delete(key);
   }
 }
 
 function remove(item) {
-  const control = `delete ${item.ref.entry}`;
-  if (busy.has(control)) return;
+  const key = `delete ${item.ref.entry}`;
+  if (busy.has(key)) return;
   if (!confirm(`„${item.title}“ wirklich löschen?`)) return;
-  write(control, "DELETE", `/api/entries/${item.ref.entry}`);
+  write(key, "DELETE", `/api/entries/${item.ref.entry}`);
 }
 
 function tick(ref) {
@@ -199,12 +203,7 @@ async function save(event) {
     else showProblems([text]);
   };
   try {
-    const response = await fetch(url, {
-      method,
-      headers: WRITE_HEADERS,
-      body: JSON.stringify(body),
-    });
-    const answer = await response.json();
+    const { response, answer } = await send(method, url, body);
     if (!response.ok) {
       say(answer.error);
       return;

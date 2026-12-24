@@ -4,7 +4,7 @@ import socketserver
 import threading
 
 import pytest
-from drafts import SMOKE_DETECTOR
+from drafts import SMOKE_DETECTOR, items_of
 
 from haushalt.household import Household
 from haushalt.web import create_server
@@ -56,7 +56,7 @@ def test_an_added_entry_is_in_the_wall_and_can_be_read_back(server):
     status, seen = call(server, "GET", "/api/wall", own_headers(server))
     assert (status, seen) == (200, wall)
 
-    [item] = [item for month in wall["months"] for item in month["items"]]
+    [item] = items_of(wall)
     status, entry = call(
         server, "GET", f"/api/entries/{item['ref']['entry']}", own_headers(server)
     )
@@ -196,7 +196,7 @@ def test_the_page_cannot_be_framed(server):
 def add(server) -> dict:
     """Add one entry and return its item on the wall."""
     _, wall = call(server, "POST", "/api/entries", own_headers(server), SMOKE_DETECTOR)
-    [item] = [item for month in wall["months"] for item in month["items"]]
+    [item] = items_of(wall)
     return item
 
 
@@ -207,7 +207,7 @@ def test_a_tick_answers_with_the_next_date(server):
 
     assert status == 200
     # ticked on 2026-12-24, counted from completion, six months
-    [after] = [item for month in wall["months"] for item in month["items"]]
+    [after] = items_of(wall)
     assert after["due"] == "2027-06-24"
 
 
@@ -225,9 +225,7 @@ def test_a_change_answers_with_the_new_values(server):
     status, wall = call(server, "PUT", path, own_headers(server), draft)
 
     assert status == 200
-    assert [i["title"] for month in wall["months"] for i in month["items"]] == [
-        "Filter"
-    ]
+    assert [item["title"] for item in items_of(wall)] == ["Filter"]
     _, entry = call(server, "GET", path, own_headers(server))
     assert entry["title"] == "Filter"
 

@@ -1,3 +1,8 @@
+def items_of(wall: dict) -> list:
+    rows = [item for month in wall["months"] for item in month["items"]]
+    return rows + wall["beyond"]
+
+
 SMOKE_DETECTOR = {
     "kind": "maintenance",
     "title": "Rauchmelder prüfen",

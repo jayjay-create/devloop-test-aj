@@ -77,24 +77,23 @@ class _Handler(BaseHTTPRequestHandler):
         self._write(lambda: action(json.loads(self._body())))
 
     def do_PUT(self) -> None:
-        if not self._may_write():
-            return
-        entry_id = self._entry_id()
-        if entry_id is None:
-            self.send_error(HTTPStatus.NOT_FOUND)
-            return
         household = self.server.household
-        self._write(lambda: household.change(entry_id, json.loads(self._body())))
+        self._write_entry(
+            lambda entry_id: household.change(entry_id, json.loads(self._body()))
+        )
 
     def do_DELETE(self) -> None:
+        self._write_entry(self.server.household.delete)
+
+    def _write_entry(self, action: Callable[[str], dict]) -> None:
+        """Run a write on the one entry the path names."""
         if not self._may_write():
             return
         entry_id = self._entry_id()
         if entry_id is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
-        household = self.server.household
-        self._write(lambda: household.delete(entry_id))
+        self._write(lambda: action(entry_id))
 
     def _entry_id(self) -> str | None:
         prefix = "/api/entries/"
