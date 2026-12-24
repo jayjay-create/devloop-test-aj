@@ -8,7 +8,7 @@ from typing import Protocol
 
 from haushalt import plan
 from haushalt.dates import shift
-from haushalt.store import Store
+from haushalt.store import Store, Unreadable
 
 
 class Clock(Protocol):
@@ -80,6 +80,12 @@ def _entry_from(draft: dict) -> dict:
     }
 
 
+UNREADABLE_PROBLEM = {
+    "code": "data_unreadable",
+    "text": "Die Datendatei ist nicht lesbar. Sie bleibt unverändert.",
+}
+
+
 class Household:
     def __init__(self, data: Path, clock: Clock) -> None:
         self._store = Store(data)
@@ -95,16 +101,25 @@ class Household:
         return self.wall()
 
     def wall(self) -> dict:
-        entries = self._store.load()["entries"]
+        problems = []
+        try:
+            entries = self._store.load()["entries"]
+        except Unreadable:
+            entries = {}
+            problems.append(dict(UNREADABLE_PROBLEM))
         return {
-            "empty": not entries,
-            "problems": [],
+            # Unreadable is not empty: the page must not invite a first entry.
+            "empty": not entries and not problems,
+            "problems": problems,
             "last_run": None,
             **plan.wall(entries, self._clock.today()),
         }
 
     def entry(self, entry_id: str) -> dict | None:
-        entry = self._store.load()["entries"].get(entry_id)
+        try:
+            entry = self._store.load()["entries"].get(entry_id)
+        except Unreadable:
+            return None
         return None if entry is None else {"id": entry_id, **entry}
 
     def preview(self, draft: dict) -> dict:

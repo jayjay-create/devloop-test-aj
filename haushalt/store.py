@@ -3,7 +3,27 @@
 import json
 import os
 import tempfile
+from datetime import date
 from pathlib import Path
+
+from haushalt.plan import KIND_TEXTS
+
+
+class Unreadable(Exception):
+    """The data file is there but cannot be understood. Nothing may replace it."""
+
+
+def _check(data: object) -> dict:
+    """Raise unless `data` has the form this version wrote."""
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        raise ValueError("unknown form of the data file")
+    for entry in data["entries"].values():
+        if entry["kind"] not in KIND_TEXTS:
+            raise ValueError("unknown kind")
+        if not isinstance(entry["title"], str) or not isinstance(entry["note"], str):
+            raise ValueError("title and note must be text")
+        date.fromisoformat(entry["due"])
+    return data
 
 
 def _empty() -> dict:
@@ -21,10 +41,18 @@ class Store:
 
     def load(self) -> dict:
         try:
-            text = self._path.read_text(encoding="utf-8")
+            return _check(json.loads(self._path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return _empty()
-        return json.loads(text)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            RecursionError,
+        ) as error:
+            raise Unreadable(str(self._path)) from error
 
     def save(self, data: dict) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)

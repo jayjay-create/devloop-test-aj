@@ -2,6 +2,7 @@ import pytest
 from drafts import CAR_INSPECTION, SMOKE_DETECTOR
 
 from haushalt.household import Household, Invalid
+from haushalt.store import Unreadable
 
 
 def items(wall):
@@ -106,3 +107,31 @@ def test_an_invalid_draft_is_refused_and_nothing_is_saved(
     assert refused.value.field == field
     assert refused.value.message
     assert not data_file.exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"{ half a file",
+        b"\xff\xfe",
+        b"[]",
+        b'{"schema": 2, "entries": {}}',
+        b'{"schema": 1}',
+        b'{"schema": 1, "entries": {"e_1": {"kind": "maintenance"}}}',
+    ],
+)
+def test_an_unreadable_data_file_is_never_overwritten(data_file, clock, content):
+    data_file.parent.mkdir()
+    data_file.write_bytes(content)
+    home = Household(data_file, clock)
+
+    wall = home.wall()
+    with pytest.raises(Unreadable):
+        home.add(SMOKE_DETECTOR)
+
+    assert data_file.read_bytes() == content
+    assert wall["empty"] is False
+    assert [problem["code"] for problem in wall["problems"]] == ["data_unreadable"]
+    assert items(wall) == []
+    assert home.entry("e_1") is None
