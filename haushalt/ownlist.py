@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from haushalt.bridge import (
     MARKER_PREFIX,
     Bridge,
+    marker_of,
     marker_places,
-    markers_of,
 )
 
 # the field a successful answer must hold
@@ -93,9 +93,10 @@ class Result:
     message: str  # of a failure
 
 
-def _claims(item: dict) -> set[str]:
-    """The ids an item names."""
-    return {marker.removeprefix(MARKER_PREFIX) for marker in markers_of(item)}
+def _claim(item: dict) -> str | None:
+    """The id an item names."""
+    marker = marker_of(item)
+    return None if marker is None else marker.removeprefix(MARKER_PREFIX)
 
 
 def _is_own(item: dict, rid: str, record: Record) -> bool:
@@ -104,8 +105,6 @@ def _is_own(item: dict, rid: str, record: Record) -> bool:
     A copy names it too, so the recorded Apple id decides. Before the id is
     recorded, only an item that still carries the marker in both places counts.
     """
-    if _claims(item) != {rid}:
-        return False
     if record.item_id is not None:
         return item["id"] == record.item_id
     return marker_places(item) == (MARKER_PREFIX + rid,) * 2
@@ -156,14 +155,14 @@ class OwnList:
         return self._call("request_access")["granted"]
 
     def _items(self, list_id: str, rids: Collection[str]) -> dict[str, list[dict]]:
-        """The items of this list by each of the ids that they name."""
+        """The items of this list by the id that they name."""
         found: dict[str, list[dict]] = {}
         for item in self._call("fetch", list=list_id)["items"]:
             if item["list"] != list_id:
                 continue
-            for rid in _claims(item):
-                if rid in rids:
-                    found.setdefault(rid, []).append(item)
+            rid = _claim(item)
+            if rid is not None and rid in rids:
+                found.setdefault(rid, []).append(item)
         return found
 
     def fetch(self, list_id: str, ledger: Mapping[str, Record]) -> Listing:
@@ -171,8 +170,6 @@ class OwnList:
         seen = []
         for rid, items in found.items():
             for item in items:
-                if _claims(item) != {rid}:
-                    continue
                 # Reading changes nothing, so a copy or a changed id is read
                 # too: a tick must not be lost.
                 own = len(items) == 1 and _is_own(item, rid, ledger[rid])

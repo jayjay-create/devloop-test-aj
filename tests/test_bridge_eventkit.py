@@ -111,3 +111,8 @@ def test_the_helper_finds_a_list_by_its_id_only():
 def test_the_helper_reads_a_marker_as_the_tool_does():
     assert f'"^{MARKER_PATTERN}$"' in swift()
     assert "item.url == nil || isMarker(item.url!.absoluteString)" in swift()
+
+
+def test_the_helper_takes_the_id_from_the_url_first():
+    assert "let named = isMarker(url) ? url : lastLine" in swift()
+    assert "named == marker" in swift()

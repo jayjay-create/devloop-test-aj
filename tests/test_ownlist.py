@@ -139,10 +139,9 @@ def test_a_marked_item_of_another_list_is_neither_seen_nor_touched():
     [
         {},
         {"notes": "haushalt-tool://r/r_1\nEnde"},
-        {"url": MARKER, "notes": "haushalt-tool://r/r_2"},
         {"url": f"{MARKER} ok", "notes": f"{MARKER} ok"},
     ],
-    ids=["no marker", "marker not last", "two markers", "text after the id"],
+    ids=["no marker", "marker not last", "text after the id"],
 )
 def test_an_item_without_the_marker_is_left_alone(bridge, own, tool, fields):
     item_id = bridge.add_item(tool, title="Alt", **fields)
@@ -159,8 +158,12 @@ def test_an_item_without_the_marker_is_left_alone(bridge, own, tool, fields):
 
 ONE_PLACE = pytest.mark.parametrize(
     "fields",
-    [{"url": MARKER}, {"notes": f"Keller\n{MARKER}\n"}],
-    ids=["url only", "notes only"],
+    [
+        {"url": MARKER},
+        {"notes": f"Keller\n{MARKER}\n"},
+        {"url": MARKER, "notes": f"{MARKER}ok"},
+    ],
+    ids=["url only", "notes only", "typed after the notes marker"],
 )
 
 
@@ -366,3 +369,27 @@ def test_access_is_asked_for_only_by_its_own_call(bridge, own):
     assert own.request_access() is False
     bridge.access = True
     assert own.request_access() is True
+
+
+@pytest.mark.parametrize("typed", ["ok", "erledigt", "2"])
+def test_a_word_typed_straight_after_the_id_changes_nothing(bridge, own, tool, typed):
+    ledger = {"r_1": create(own, tool, "Alt", "Keller")}
+    item = written(bridge, tool)
+    item.update(notes=f"Keller\n{MARKER}{typed}", completed=True)
+    item["completed_on"] = "2027-01-03"
+    [seen] = own.fetch(tool, ledger).seen
+    assert (seen.completed_on, seen.item_id) == ("2027-01-03", item["id"])
+    move = Update("r_1", Content("Alt", "Keller", "2027-02-01T09:00"))
+    assert outcomes(own.apply(tool, ledger, [move])) == ["done"]
+    assert item["notes"] == f"Keller\n{MARKER}{typed}\n{MARKER}"
+    item["notes"] = f"Keller\n{MARKER}{typed}"
+    assert outcomes(own.apply(tool, ledger, [Delete("r_1")])) == ["done"]
+    assert bridge.lists[tool]["items"] == {}
+
+
+def test_a_marker_in_the_url_says_which_reminder_an_item_is(bridge, own, tool):
+    item_id = bridge.add_item(tool, url=MARKER, notes="haushalt-tool://r/r_2")
+    ledger = {"r_1": NEW, "r_2": record(item_id)}
+    assert [s.rid for s in own.fetch(tool, ledger).seen] == ["r_1"]
+    ops = [Delete("r_2"), Delete("r_1")]
+    assert outcomes(own.apply(tool, ledger, ops)) == ["missing", "foreign"]

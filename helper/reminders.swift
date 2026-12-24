@@ -43,8 +43,8 @@ func list(_ request: [String: Any]) throws -> EKCalendar {
     return found
 }
 
-/// The check right before writing: the item is in the given list and carries
-/// the given marker, as URL or as the last line of its notes, and no other.
+/// The check right before writing: the item is in the given list and is the
+/// reminder of the given marker.
 func ownItem(_ request: [String: Any], marker: String) throws -> EKReminder {
     let given = try list(request)
     let identifier = try text(request, "item")
@@ -53,10 +53,11 @@ func ownItem(_ request: [String: Any], marker: String) throws -> EKReminder {
     }
     let notes = (item.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let lastLine = notes.components(separatedBy: .newlines).last ?? ""
-    let named = Set(
-        [item.url?.absoluteString ?? "", lastLine.trimmingCharacters(in: .whitespaces)]
-            .filter(isMarker))
-    guard item.calendar.calendarIdentifier == given.calendarIdentifier, named == [marker]
+    // The URL decides: the notes are typed into, so their last line counts only
+    // where the URL is no marker.
+    let url = item.url?.absoluteString ?? ""
+    let named = isMarker(url) ? url : lastLine.trimmingCharacters(in: .whitespaces)
+    guard item.calendar.calendarIdentifier == given.calendarIdentifier, named == marker
     else { throw Refusal(code: "not_owned") }
     return item
 }
