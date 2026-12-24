@@ -85,6 +85,9 @@ def _check_ledger(data: dict) -> None:
             texts += [pending[name] for name in names]
     if not all(text is None or isinstance(text, str) for text in texts):
         raise TypeError("the ledger holds text or nothing")
+    months = data.get("heartbeats", [])
+    if not isinstance(months, list) or not all(isinstance(m, str) for m in months):
+        raise TypeError("the months of the monthly reminder are a list of text")
 
 
 def _check(data: object) -> dict:

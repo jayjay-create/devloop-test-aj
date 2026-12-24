@@ -3,6 +3,7 @@
 python tests/fake_server.py --data FILE --port PORT --helper REMINDERS_FILE
 """
 
+import argparse
 import json
 import os
 import sys
@@ -42,6 +43,11 @@ def write(path: Path, content: dict) -> None:
 
 
 if __name__ == "__main__":
+    # left out, both would be the person's: the data file and the real helper
+    required = argparse.ArgumentParser(allow_abbrev=False)
+    required.add_argument("--data", required=True)
+    required.add_argument("--helper", required=True)
+    required.parse_known_args()
     # no run of this program may reach EventKit
     assert "EventKitBridge" in vars(__main__)
     vars(__main__)["EventKitBridge"] = FileBridge

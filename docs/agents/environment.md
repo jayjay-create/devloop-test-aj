@@ -49,7 +49,8 @@ of the server.
 
 To try this without Reminders, the tests have a server that keeps the list in a
 file and runs ten times a second; ticking means setting `completed` and
-`completed_on` in that file:
+`completed_on` in that file. It does not start without `--data` and `--helper`,
+so it never touches your data file or your helper:
 
     uv run python tests/fake_server.py --data <file> --port 0 --helper <file for the list>
 

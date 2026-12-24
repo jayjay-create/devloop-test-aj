@@ -311,7 +311,7 @@ def retire(record: dict, state: str) -> None:
 
 def _reached(pending: dict | None, item: Seen) -> bool:
     """Whether the item shows what the write `pending` was to put on it."""
-    if pending is None:
+    if pending is None or pending.get("former"):
         return False
     moved = _moved_date_says(pending, item)
     if moved is not None:
@@ -404,6 +404,10 @@ def _rekey(records: dict, opens: dict) -> None:
             continue
         if keys := free.get(record["entry"]):
             record.update(key=keys.pop(0), moved=True)
+            # A write not yet resolved still says what the title and note
+            # became, but it was not for this occurrence.
+            if record["pending"] is not None:
+                record["pending"]["former"] = True
         else:
             retire(record, "complete")
 

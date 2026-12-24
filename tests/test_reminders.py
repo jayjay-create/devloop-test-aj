@@ -403,6 +403,21 @@ def test_a_damaged_ledger_makes_the_file_unreadable(home, bridge, data_file):
     assert codes(home) == ["data_unreadable"]
 
 
+@pytest.mark.parametrize("months", ["2026-12", [202612], None, {}])
+def test_damaged_monthly_marks_make_the_file_unreadable(
+    home, bridge, data_file, months
+):
+    home.add(job())
+    home.run()
+    data = stored(data_file)
+    data["heartbeats"] = months
+    data_file.write_text(json.dumps(data), encoding="utf-8")
+
+    home.run()
+
+    assert codes(home) == ["data_unreadable"]
+
+
 def test_an_item_whose_id_changed_is_left_alone_and_the_page_says_so(
     home, bridge, clock
 ):
@@ -1703,6 +1718,78 @@ def test_a_tick_on_a_reminder_already_moved_ticks_the_new_date(
 # The reminder of the month, which says that the tool runs.
 
 
+def draft_of(kind: str, moved: int = 0, title: str | None = None) -> dict:
+    """A job or a contract, with the date it was given `moved` times."""
+    if kind == "job":
+        due = ("2026-12-30", "2027-01-03", "2027-01-05")[moved]
+        draft = job(due=due)
+    else:
+        end = ("2027-12-31", "2027-12-15", "2027-11-30")[moved]
+        draft = {**ELECTRICITY, "contract_end": end}
+    return {**draft, "title": title} if title else draft
+
+
+@pytest.mark.parametrize("then", ["refused", "crash before", "refused twice", "ticked"])
+@pytest.mark.parametrize("how", [*LANDING, *NOT_LANDING])
+@pytest.mark.parametrize("old", ["create", "title", "date"])
+@pytest.mark.parametrize("kind", ["job", "contract"])
+def test_what_was_written_for_the_former_date_says_nothing_about_the_new_one(
+    data_file, clock, bridge, kind, old, how, then
+):
+    if old == "create" and how in NOT_LANDING and then == "ticked":
+        pytest.skip("there is no reminder to tick")
+
+    class Meanwhile(SaveFails):
+        fetched: int | None = None
+
+        def call(self, request):
+            if self.fetched is not None and request["op"] == "fetch":
+                self.fetched += 1
+                if self.fetched == 2:  # the look right before writing
+                    phone_tick(the_item(bridge), clock.day.isoformat())
+            return super().call(request)
+
+    failing = Meanwhile(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    if kind == "contract":
+        clock.day = date(2027, 8, 19)
+    bridge.today = clock.day.isoformat()
+    home.add(draft_of(kind))
+    if old != "create":
+        home.run()
+    [entry_id] = stored(data_file)["entries"]
+    if old == "title":
+        home.change(entry_id, draft_of(kind, title="Sieb"))
+    elif old == "date":
+        home.change(entry_id, draft_of(kind, 1))
+    failing.how = how
+    run_until_it_dies(home)
+    # the date moves, and no write for the new one gets there
+    moved = 2 if old == "date" else 1
+    title = "Sieb" if old == "title" else None
+    home.change(entry_id, draft_of(kind, moved, title))
+    wanted = dues(home)
+    if then == "ticked":
+        failing.fetched = 0
+        run_until_it_dies(home)
+        failing.fetched = None
+    else:
+        for _ in range(2 if then == "refused twice" else 1):
+            failing.how = "crash before" if then == "crash before" else "refused"
+            run_until_it_dies(home)
+        failing.how = None
+        for item in own_items(bridge):
+            phone_tick(item, clock.day.isoformat())
+
+    home.run()
+    home.run()
+
+    assert dues(home) == wanted
+    [record] = [r for r in date_records(data_file).values() if r["state"] == "open"]
+    [shown] = [i for i in own_items(bridge) if not i["completed"]]
+    assert shown["title"] == record["title"]
+
+
 def beat_texts(bridge) -> list:
     return [(b["title"], b["due"], b["completed"]) for b in beats(bridge)]
 
@@ -1877,3 +1964,77 @@ def test_a_copy_left_open_after_a_tick_is_still_pointed_out(home, bridge, clock)
     home.run()
     assert codes(home) == []
     assert dues(home) == {"Filter": "2027-06-26"}
+
+
+def test_a_tick_on_an_item_whose_id_changed_does_not_let_it_be_removed(home, bridge):
+    home.add(job())
+    home.run()
+    [found] = [f for f in bridge.lists.values() if f["title"] == "Haushalt (Tool)"]
+    item = the_item(bridge)
+    del found["items"][item["id"]]
+    changed = {**item, "id": "changed"}
+    found["items"]["changed"] = changed
+    entry_id = ref_of(home, "Filter")["entry"]
+    phone_tick(changed, "2026-12-24")
+    home.run()
+
+    home.delete(entry_id)
+    home.run()
+
+    assert the_item(bridge)["id"] == "changed"
+
+
+def test_a_new_month_ticks_off_a_monthly_reminder_whose_answer_was_lost(
+    data_file, clock, bridge
+):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    failing.how = "lost answer"
+    home.run()
+    [december] = beats(bridge)
+
+    on(clock, home, "2027-01-02")
+
+    assert december["completed"] is True
+
+
+def test_a_date_moved_back_before_any_write_takes_ticks_again(data_file, clock, bridge):
+    failing = SaveFails(bridge)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job())
+    home.run()
+    entry = ref_of(home, "Filter")["entry"]
+    home.change(entry, job(due="2027-01-03"))
+    failing.how = "refused"
+    home.run()
+    home.change(entry, job())
+    home.run()  # the reminder shows that date already: nothing to write
+    phone_tick(the_item(bridge), "2026-12-26")
+
+    on(clock, home, "2026-12-27")
+
+    assert dues(home) == {"Filter": "2027-06-26"}
+
+
+def test_a_tick_between_reading_and_moving_is_no_problem(data_file, clock, bridge):
+    class Meanwhile:
+        fetched: int | None = None
+
+        def call(self, request):
+            if self.fetched is not None and request["op"] == "fetch":
+                self.fetched += 1
+                if self.fetched == 2:  # the look right before writing
+                    phone_tick(the_item(bridge), "2026-12-24")
+            return bridge.call(request)
+
+    meanwhile = Meanwhile()
+    home = Household(data_file, clock, OwnList(meanwhile))
+    home.add(job())
+    home.run()
+    home.change(ref_of(home, "Filter")["entry"], job(due="2027-01-03"))
+    meanwhile.fetched = 0
+
+    home.run()
+
+    assert codes(home) == []
+    assert the_item(bridge)["title"] == "Filter (fällig 30.12.2026)"
