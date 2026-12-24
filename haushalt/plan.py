@@ -482,16 +482,7 @@ def reminders(
         if (entry_id, key) in known or (due - today) > ahead:
             continue
         rid = new_rid()
-        records[rid] = {
-            "entry": entry_id,
-            "key": key,
-            "state": "open",
-            "item_id": None,
-            "title": None,
-            "note": None,
-            "pending": None,
-            "missing_since": None,
-        }
+        records[rid] = _new_record(entry_id, key)
         op = _open(rid, records[rid], None, entries, opens, now)
         assert op is not None
         ops.append(op)
@@ -499,16 +490,7 @@ def reminders(
     if month not in data.get("heartbeats", []):
         data["heartbeats"] = [*data.get("heartbeats", []), month]
         rid = new_rid()
-        records[rid] = {
-            "entry": None,
-            "key": _beat_key(month),
-            "state": "open",
-            "item_id": None,
-            "title": None,
-            "note": None,
-            "pending": None,
-            "missing_since": None,
-        }
+        records[rid] = _new_record(None, _beat_key(month))
         op = _heartbeat(rid, records[rid], None, entries, opens, now)
         assert op is not None
         ops.append(op)
@@ -554,6 +536,20 @@ def _heartbeat(
     content = Content(heartbeat_title(entries, opens), "", _due(now.date(), None, now))
     record["pending"] = _pending(content, None)
     return Create(rid, content)
+
+
+def _new_record(entry_id: str | None, key: str) -> dict:
+    """A reminder of which nothing is written yet."""
+    return {
+        "entry": entry_id,
+        "key": key,
+        "state": "open",
+        "item_id": None,
+        "title": None,
+        "note": None,
+        "pending": None,
+        "missing_since": None,
+    }
 
 
 def _pending(content: Content, item: Seen | None) -> dict:

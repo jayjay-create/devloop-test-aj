@@ -369,8 +369,6 @@ def _take_ticks(data: dict, listing: Listing, today: date) -> None:
     """Take over what was ticked in Reminders, with the day it was ticked."""
     for rid, day, item in plan.ticked(data["reminders"], listing, today):
         record = data["reminders"][rid]
-        if record["state"] != "open":
-            continue
         if item.item_id is not None:
             record["item_id"] = item.item_id
         entry_id, key = record["entry"], record["key"]
