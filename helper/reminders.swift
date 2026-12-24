@@ -5,8 +5,13 @@
 import EventKit
 import Foundation
 
-let markerPrefix = "haushalt-tool://r/"
 let store = EKEventStore()
+
+/// Whether the text is a marker and nothing else.
+func isMarker(_ text: String) -> Bool {
+    text.range(of: "^haushalt-tool://r/[A-Za-z0-9_-]+$", options: .regularExpression)
+        == text.startIndex..<text.endIndex
+}
 
 struct Refusal: Error {
     let code: String
@@ -50,7 +55,7 @@ func ownItem(_ request: [String: Any], marker: String) throws -> EKReminder {
     let lastLine = notes.components(separatedBy: .newlines).last ?? ""
     let named = Set(
         [item.url?.absoluteString ?? "", lastLine.trimmingCharacters(in: .whitespaces)]
-            .filter { $0.hasPrefix(markerPrefix) })
+            .filter(isMarker))
     guard item.calendar.calendarIdentifier == given.calendarIdentifier, named == [marker]
     else { throw Refusal(code: "not_owned") }
     return item
@@ -58,7 +63,7 @@ func ownItem(_ request: [String: Any], marker: String) throws -> EKReminder {
 
 func requestedMarker(_ request: [String: Any]) throws -> String {
     let marker = try text(request, "marker")
-    guard marker.hasPrefix(markerPrefix) else {
+    guard isMarker(marker) else {
         throw Refusal(code: "bad_request", message: "not a marker of this tool")
     }
     return marker
@@ -133,6 +138,10 @@ func fetch(_ request: [String: Any]) throws -> [String: Any] {
 func save(_ request: [String: Any]) throws -> [String: Any] {
     let marker = try requestedMarker(request)
     let item: EKReminder
+    let notes = request["notes"] as? String
+    if let notes, notes.components(separatedBy: .newlines).last != marker {
+        throw Refusal(code: "bad_request", message: "the marker is not the last line")
+    }
     if request["item"] is String {
         item = try ownItem(request, marker: marker)
     } else {
@@ -142,10 +151,11 @@ func save(_ request: [String: Any]) throws -> [String: Any] {
         _ = try text(request, "due")
     }
     if let title = request["title"] as? String { item.title = title }
-    item.url = URL(string: marker)
-    if let note = request["note"] as? String {
-        item.notes = note.isEmpty ? marker : "\(note)\n\(marker)"
+    // An address the user put there stays.
+    if item.url == nil || isMarker(item.url!.absoluteString) {
+        item.url = URL(string: marker)
     }
+    if let notes { item.notes = notes }
     if let due = request["due"] as? String {
         guard let date = minute.date(from: due) else {
             throw Refusal(code: "bad_request", message: "due is not a time")

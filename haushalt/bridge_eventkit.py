@@ -11,6 +11,13 @@ from pathlib import Path
 ACCESS_TIMEOUT = 300
 
 
+def _failed(message: str, stderr: bytes | None) -> dict:
+    said = (stderr or b"").decode(errors="replace").strip()
+    if said:
+        message = f"{message}: {said}"
+    return {"ok": False, "error": "failed", "message": message}
+
+
 class EventKitBridge:
     def __init__(self, helper: Path, timeout: float = 60) -> None:
         self._helper = helper
@@ -31,9 +38,12 @@ class EventKitBridge:
                 timeout=timeout,
                 check=True,
             )
+        except (OSError, subprocess.SubprocessError) as error:
+            return _failed(str(error), getattr(error, "stderr", None))
+        try:
             answer = json.loads(done.stdout)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            return {"ok": False, "error": "failed", "message": str(error)}
+        except ValueError as error:
+            return _failed(str(error), done.stderr)
         if not isinstance(answer, dict) or "ok" not in answer:
-            return {"ok": False, "error": "failed", "message": "unreadable answer"}
+            return _failed("unreadable answer", done.stderr)
         return answer

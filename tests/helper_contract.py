@@ -12,8 +12,12 @@ def _fetch(bridge: Bridge, list_id: str) -> list[dict]:
 
 def check_refusals(bridge: Bridge, list_id: str, other_list_id: str) -> None:
     """Both lists are empty ones of the caller's own; nothing stays in them."""
-    new = {"op": "save", "title": "Probe", "note": "", "due": "2030-01-05T09:00"}
-    created = bridge.call({**new, "list": list_id, "marker": MINE})
+    new = {"op": "save", "title": "Probe", "due": "2030-01-05T09:00"}
+    for notes, marker in ((f"{MINE}\nEnde", MINE), (f"{MINE} ok", f"{MINE} ok")):
+        answer = bridge.call({**new, "list": list_id, "marker": marker, "notes": notes})
+        assert answer.get("error") == "bad_request", (notes, answer)
+        assert _fetch(bridge, list_id) == []
+    created = bridge.call({**new, "list": list_id, "marker": MINE, "notes": MINE})
     assert created["ok"], created
     item = created["id"]
     before = _fetch(bridge, list_id)

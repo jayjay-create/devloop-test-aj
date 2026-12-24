@@ -10,7 +10,7 @@ from haushalt.ownlist import (
     Create,
     Delete,
     OwnList,
-    Result,
+    Record,
     Seen,
     Update,
 )
@@ -37,6 +37,15 @@ def test_the_stored_list_is_kept_and_a_gone_one_is_replaced():
 
 
 MARKER = "haushalt-tool://r/r_1"
+NEW = Record(None, None, None)  # in the ledger, the save not yet recorded
+
+
+def outcomes(results):
+    return [result.outcome for result in results]
+
+
+def record(item_id, title="Alt", note=""):
+    return Record(item_id, title, note)
 
 
 @pytest.fixture
@@ -54,18 +63,27 @@ def tool(own):
     return own.ensure(None, TITLE)
 
 
+def create(own, tool, title="Alt", note=""):
+    """Create r_1 and return what the ledger records of it."""
+    op = Create("r_1", Content(title, note, "2027-01-05T09:00"))
+    [result] = own.apply(tool, {"r_1": NEW}, [op])
+    assert result.outcome == "done"
+    return Record(result.item_id, title, note)
+
+
 def test_a_created_reminder_carries_the_marker_twice_and_is_read_back(
     bridge, own, tool
 ):
-    op = Create("r_1", Content("Filter wechseln", "Keller", "2027-01-05T09:00"))
-    assert own.apply(tool, {"r_1"}, [op]) == [Result("r_1", "done")]
-    [item] = bridge.lists[tool]["items"].values()
+    kept = create(own, tool, "Filter wechseln", "Keller")
+    [(item_id, item)] = bridge.lists[tool]["items"].items()
+    assert kept.item_id == item_id
     assert item["url"] == MARKER
     assert item["notes"] == f"Keller\n{MARKER}"
-    listing = own.fetch(tool, {"r_1"})
+    listing = own.fetch(tool, {"r_1": kept})
     assert listing.seen == [
-        Seen("r_1", "Filter wechseln", "2027-01-05T09:00", False, None)
+        Seen("r_1", "Filter wechseln", "2027-01-05T09:00", False, None, item_id)
     ]
+    assert listing.duplicates == frozenset()
 
 
 CONTENT = Content("Neu", "", "2027-02-01T09:00")
@@ -80,14 +98,16 @@ def everything(bridge):
 
 
 def test_an_own_reminder_is_moved_completed_and_removed(bridge, own, tool):
-    own.apply(tool, {"r_1"}, [Create("r_1", Content("Alt", "", "2027-01-05T09:00"))])
+    ledger = {"r_1": create(own, tool)}
     [item_id] = bridge.lists[tool]["items"]
-    assert own.apply(tool, {"r_1"}, [Update("r_1", CONTENT)]) == [Result("r_1", "done")]
+    assert outcomes(own.apply(tool, ledger, [Update("r_1", CONTENT)])) == ["done"]
     item = bridge.lists[tool]["items"][item_id]
     assert (item["title"], item["due"]) == ("Neu", "2027-02-01T09:00")
-    own.apply(tool, {"r_1"}, [Complete("r_1")])
+    own.apply(tool, ledger, [Complete("r_1")])
     assert bridge.lists[tool]["items"][item_id]["completed"]
-    assert own.apply(tool, {"r_1"}, [Delete("r_1")]) == [Result("r_1", "done")]
+    [seen] = own.fetch(tool, ledger).seen
+    assert seen.completed_on == bridge.today
+    assert outcomes(own.apply(tool, ledger, [Delete("r_1")])) == ["done"]
     assert bridge.lists[tool]["items"] == {}
 
 
@@ -106,10 +126,11 @@ def test_a_marked_item_of_another_list_is_neither_seen_nor_touched():
     own = OwnList(bridge)
     tool = own.ensure(None, TITLE)
     theirs = bridge.add_list("Einkauf")
-    bridge.add_item(theirs, title="fremd", url=MARKER, notes=MARKER)
+    item_id = bridge.add_item(theirs, title="fremd", url=MARKER, notes=MARKER)
     before = everything(bridge)
-    assert own.fetch(tool, {"r_1"}).seen == []
-    assert own.apply(tool, {"r_1"}, changes("r_1")) == [Result("r_1", "missing")] * 3
+    ledger = {"r_1": record(item_id)}
+    assert own.fetch(tool, ledger).seen == []
+    assert outcomes(own.apply(tool, ledger, changes("r_1"))) == ["missing"] * 3
     assert everything(bridge) == before
 
 
@@ -117,46 +138,148 @@ def test_a_marked_item_of_another_list_is_neither_seen_nor_touched():
     "fields",
     [
         {},
-        {"notes": "haushalt-tool://r/r_1 steht nicht am Ende\nEnde"},
+        {"notes": "haushalt-tool://r/r_1\nEnde"},
         {"url": MARKER, "notes": "haushalt-tool://r/r_2"},
+        {"url": f"{MARKER} ok", "notes": f"{MARKER} ok"},
     ],
-    ids=["no marker", "marker not last", "two markers"],
+    ids=["no marker", "marker not last", "two markers", "text after the id"],
 )
 def test_an_item_without_the_marker_is_left_alone(bridge, own, tool, fields):
-    bridge.add_item(tool, title="Alt", **fields)
+    item_id = bridge.add_item(tool, title="Alt", **fields)
     before = everything(bridge)
-    assert own.fetch(tool, {"r_1", "r_2"}).seen == []
-    outcomes = own.apply(tool, {"r_1"}, changes("r_1"))
+    ledger = {"r_1": record(item_id), "r_2": NEW}
+    assert own.fetch(tool, ledger).seen == []
     # chosen here, not left to the refusal of the bridge
-    assert {result.outcome for result in outcomes} <= {"missing", "foreign"}
+    assert set(outcomes(own.apply(tool, ledger, changes("r_1")))) <= {
+        "missing",
+        "foreign",
+    }
     assert everything(bridge) == before
 
 
-@pytest.mark.parametrize(
+ONE_PLACE = pytest.mark.parametrize(
     "fields",
     [{"url": MARKER}, {"notes": f"Keller\n{MARKER}\n"}],
     ids=["url only", "notes only"],
 )
-def test_either_place_of_the_marker_is_enough(bridge, own, tool, fields):
-    bridge.add_item(tool, **fields)
-    assert own.apply(tool, {"r_1"}, [Delete("r_1")]) == [Result("r_1", "done")]
+
+
+@ONE_PLACE
+def test_one_place_of_the_marker_is_enough_for_the_recorded_item(
+    bridge, own, tool, fields
+):
+    item_id = bridge.add_item(tool, **fields)
+    ledger = {"r_1": record(item_id)}
+    assert outcomes(own.apply(tool, ledger, [Delete("r_1")])) == ["done"]
     assert bridge.lists[tool]["items"] == {}
+
+
+@ONE_PLACE
+def test_one_place_of_the_marker_does_not_make_an_unrecorded_item_own(
+    bridge, own, tool, fields
+):
+    bridge.add_item(tool, **fields)
+    before = everything(bridge)
+    assert [s.item_id for s in own.fetch(tool, {"r_1": NEW}).seen] == [None]
+    ops = [Create("r_1", CONTENT), *changes("r_1")]
+    assert outcomes(own.apply(tool, {"r_1": NEW}, ops)) == ["foreign"] * 4
+    assert everything(bridge) == before
+
+
+def test_a_copy_stays_foreign_after_the_original_left_the_list(bridge, own, tool):
+    kept = create(own, tool)
+    original = bridge.lists[tool]["items"].pop(kept.item_id)
+    bridge.add_item(tool, url=original["url"], notes=original["notes"])
+    before = everything(bridge)
+    assert [s.item_id for s in own.fetch(tool, {"r_1": kept}).seen] == [None]
+    ops = [Create("r_1", CONTENT), *changes("r_1")]
+    assert outcomes(own.apply(tool, {"r_1": kept}, ops)) == ["foreign"] * 4
+    assert everything(bridge) == before
+
+
+def test_a_tick_is_read_where_the_id_changed_but_nothing_is_recorded(bridge, own, tool):
+    bridge.add_item(tool, url=MARKER, completed=True, completed_on="2027-01-03")
+    [seen] = own.fetch(tool, {"r_1": record("gone")}).seen
+    assert (seen.completed_on, seen.item_id) == ("2027-01-03", None)
+
+
+def test_a_recorded_reminder_that_is_gone_is_created_again(bridge, own, tool):
+    kept = create(own, tool)
+    del bridge.lists[tool]["items"][kept.item_id]
+    [result] = own.apply(tool, {"r_1": kept}, [Create("r_1", CONTENT)])
+    assert result.outcome == "done"
+    assert list(bridge.lists[tool]["items"]) == [result.item_id]
 
 
 def test_a_marker_the_ledger_does_not_know_is_left_alone(bridge, own, tool):
     bridge.add_item(tool, url=MARKER, notes=MARKER)
     before = everything(bridge)
-    assert own.fetch(tool, set()).seen == []
+    assert own.fetch(tool, {}).seen == []
     ops = [Create("r_1", CONTENT), *changes("r_1")]
-    assert own.apply(tool, {"r_9"}, ops) == [Result("r_1", "unknown")] * 4
+    assert outcomes(own.apply(tool, {"r_9": NEW}, ops)) == ["unknown"] * 4
     assert everything(bridge) == before
 
 
 def test_creating_again_after_a_crash_makes_no_second_reminder(bridge, own, tool):
-    own.apply(tool, {"r_1"}, [Create("r_1", Content("Alt", "", "2027-01-05T09:00"))])
-    assert own.apply(tool, {"r_1"}, [Create("r_1", CONTENT)]) == [Result("r_1", "done")]
+    first = create(own, tool)
+    [result] = own.apply(tool, {"r_1": NEW}, [Create("r_1", CONTENT)])
+    assert (result.outcome, result.item_id) == ("done", first.item_id)
     [item] = bridge.lists[tool]["items"].values()
     assert item["title"] == "Neu"
+
+
+def written(bridge, tool):
+    [item] = bridge.lists[tool]["items"].values()
+    return item
+
+
+@pytest.mark.parametrize(
+    ("typed", "new_note", "expected"),
+    [
+        (f"Keller\n{MARKER}\nmorgen", "Keller", f"Keller\nmorgen\n{MARKER}"),
+        (f"Keller\n{MARKER} ok", "Keller", f"Keller\n{MARKER} ok\n{MARKER}"),
+        (f"Leiter!\nKeller\n{MARKER}", "Dach", f"Leiter!\nDach\n{MARKER}"),
+        (f"Keller\n{MARKER}\nmorgen", "", f"morgen\n{MARKER}"),
+        (f"Keller links\n{MARKER}", "Dach", f"Dach\nKeller links\n{MARKER}"),
+    ],
+    ids=["below", "after the id", "above", "note emptied", "note edited"],
+)
+def test_what_was_typed_into_the_note_survives_an_update(
+    bridge, own, tool, typed, new_note, expected
+):
+    kept = create(own, tool, "Alt", "Keller")
+    written(bridge, tool)["notes"] = typed
+    op = Update("r_1", Content("Alt", new_note, "2027-02-01T09:00"))
+    assert outcomes(own.apply(tool, {"r_1": kept}, [op])) == ["done"]
+    assert written(bridge, tool)["notes"] == expected
+
+
+def test_an_unrecorded_note_keeps_all_of_the_text(bridge, own, tool):
+    create(own, tool, "Alt", "Keller")
+    written(bridge, tool)["notes"] = f"Leiter!\n{MARKER}"
+    op = Create("r_1", Content("Alt", "Keller", "2027-02-01T09:00"))
+    assert outcomes(own.apply(tool, {"r_1": NEW}, [op])) == ["done"]
+    assert written(bridge, tool)["notes"] == f"Keller\nLeiter!\n{MARKER}"
+
+
+@pytest.mark.parametrize(
+    ("new_title", "expected"), [("Alt", "Mein Titel"), ("Neu", "Neu")]
+)
+def test_an_edited_title_stays_while_the_tools_title_does(
+    bridge, own, tool, new_title, expected
+):
+    kept = create(own, tool)
+    written(bridge, tool)["title"] = "Mein Titel"
+    op = Update("r_1", Content(new_title, "", "2027-02-01T09:00"))
+    own.apply(tool, {"r_1": kept}, [op])
+    assert written(bridge, tool)["title"] == expected
+
+
+def test_an_address_the_user_put_there_stays(bridge, own, tool):
+    kept = create(own, tool)
+    written(bridge, tool)["url"] = "https://example.org/filter"
+    own.apply(tool, {"r_1": kept}, [Update("r_1", CONTENT), Complete("r_1")])
+    assert written(bridge, tool)["url"] == "https://example.org/filter"
 
 
 @pytest.mark.parametrize(
@@ -165,20 +288,22 @@ def test_creating_again_after_a_crash_makes_no_second_reminder(bridge, own, tool
     ids=["exact copy", "notes only"],
 )
 def test_of_two_items_with_one_marker_neither_is_touched(bridge, own, tool, copy_of_it):
-    bridge.add_item(tool, url=MARKER, notes=MARKER)
+    item_id = bridge.add_item(tool, url=MARKER, notes=MARKER)
     bridge.add_item(tool, **copy_of_it)
     before = everything(bridge)
-    listing = own.fetch(tool, {"r_1"})
+    ledger = {"r_1": record(item_id)}
+    listing = own.fetch(tool, ledger)
     assert listing.duplicates == {"r_1"}
+    assert [seen.item_id for seen in listing.seen] == [None, None]
     ops = [Create("r_1", CONTENT), *changes("r_1")]
-    assert own.apply(tool, {"r_1"}, ops) == [Result("r_1", "duplicate")] * 4
+    assert outcomes(own.apply(tool, ledger, ops)) == ["duplicate"] * 4
     assert everything(bridge) == before
 
 
 def test_a_completed_copy_is_still_seen_so_that_the_tick_counts(bridge, own, tool):
     bridge.add_item(tool, url=MARKER)
     bridge.add_item(tool, url=MARKER, completed=True, completed_on="2027-01-03")
-    seen = own.fetch(tool, {"r_1"}).seen
+    seen = own.fetch(tool, {"r_1": NEW}).seen
     assert [(s.completed, s.completed_on) for s in seen] == [
         (False, None),
         (True, "2027-01-03"),
@@ -188,8 +313,52 @@ def test_a_completed_copy_is_still_seen_so_that_the_tick_counts(bridge, own, too
 def test_without_access_nothing_is_read_and_every_change_says_so(bridge, own, tool):
     bridge.access = False
     with pytest.raises(BridgeError, match="no_access"):
-        own.fetch(tool, {"r_1"})
-    assert own.apply(tool, {"r_1"}, changes("r_1")) == [Result("r_1", "no_access")] * 3
+        own.fetch(tool, {"r_1": NEW})
+    results = own.apply(tool, {"r_1": NEW}, changes("r_1"))
+    assert outcomes(results) == ["no_access"] * 3
+
+
+class Answering:
+    """A bridge that gives every request the same answer."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def call(self, request):
+        return self.answer
+
+
+def test_the_helpers_message_reaches_the_result():
+    own = OwnList(Answering({"ok": False, "error": "failed", "message": "voll"}))
+    [result] = own.apply("list", {"r_1": NEW}, [Delete("r_1")])
+    assert (result.outcome, result.message) == ("failed", "voll")
+
+
+def test_an_answer_without_its_field_is_a_failure():
+    own = OwnList(Answering({"ok": True}))
+    for ask in (
+        lambda: own.ensure(None, TITLE),
+        own.request_access,
+        lambda: own.fetch("list", {}),
+    ):
+        with pytest.raises(BridgeError, match="failed"):
+            ask()
+    [result] = own.apply("list", {"r_1": NEW}, [Delete("r_1")])
+    assert result.outcome == "failed"
+
+
+class SaveWithoutId(FakeBridge):
+    def call(self, request):
+        answer = super().call(request)
+        return {"ok": True} if request["op"] == "save" else answer
+
+
+def test_a_save_that_names_no_item_is_a_failure():
+    bridge = SaveWithoutId()
+    own = OwnList(bridge)
+    tool = own.ensure(None, TITLE)
+    [result] = own.apply(tool, {"r_1": NEW}, [Create("r_1", CONTENT)])
+    assert result.outcome == "failed"
 
 
 def test_access_is_asked_for_only_by_its_own_call(bridge, own):

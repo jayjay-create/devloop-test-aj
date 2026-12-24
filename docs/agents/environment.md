@@ -42,7 +42,7 @@ server does not use it yet, and nothing builds it except its own test:
     HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
 
 That test is skipped in every other run and in CI. The first run makes macOS ask
-for access to Reminders, which a person has to confirm. It creates two lists
+for access to Reminders, which a person has to confirm. It creates three lists
 named `Haushalt Test <id>` in the iCloud account; no operation of the tool
 removes a list, so delete them in Reminders afterwards.
 

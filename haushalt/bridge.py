@@ -1,13 +1,31 @@
 """The boundary to Apple Reminders: JSON in, JSON out. And a stand-in for tests."""
 
+import re
+from datetime import date
 from itertools import count
 from typing import Protocol
 
 MARKER_PREFIX = "haushalt-tool://r/"
+MARKER_PATTERN = MARKER_PREFIX + "[A-Za-z0-9_-]+"
 
 
 class Bridge(Protocol):
     def call(self, request: dict) -> dict: ...
+
+
+def is_marker(text: str) -> bool:
+    """Whether the text is a marker and nothing else."""
+    return re.fullmatch(MARKER_PATTERN, text) is not None
+
+
+def marker_places(item: dict) -> tuple[str, str]:
+    """Where an item carries its marker: the URL and the last line of the notes."""
+    lines = (item["notes"] or "").strip().splitlines()
+    return item["url"] or "", lines[-1].strip() if lines else ""
+
+
+def markers_of(item: dict) -> set[str]:
+    return {place for place in marker_places(item) if is_marker(place)}
 
 
 def _refusal(code: str) -> dict:
@@ -21,6 +39,7 @@ class FakeBridge:
         self.lists: dict[str, dict] = {}
         self._ids = count(1)
         self.access = True
+        self.today = date.today().isoformat()
 
     def add_list(self, title: str) -> str:
         list_id = f"list-{next(self._ids)}"
@@ -46,7 +65,10 @@ class FakeBridge:
         if request["op"] == "fetch":
             return None
         marker = request.get("marker", "")
-        if not marker.startswith(MARKER_PREFIX):
+        if not is_marker(marker):
+            return "bad_request"
+        notes = request.get("notes")
+        if notes is not None and notes.splitlines()[-1:] != [marker]:
             return "bad_request"
         if request["op"] == "save" and not request.get("item"):
             return None
@@ -56,10 +78,7 @@ class FakeBridge:
                 request.get("item") in f["items"] for f in self.lists.values()
             )
             return "not_owned" if elsewhere else "missing"
-        lines = item["notes"].strip().splitlines()
-        places = [item["url"] or "", lines[-1].strip() if lines else ""]
-        named = {place for place in places if place.startswith(MARKER_PREFIX)}
-        return None if named == {marker} else "not_owned"
+        return None if markers_of(item) == {marker} else "not_owned"
 
     def _ensure_list(self, request: dict) -> dict:
         if request["id"] in self.lists:
@@ -88,15 +107,15 @@ class FakeBridge:
     def _save(self, request: dict) -> dict:
         item_id = request.get("item") or self.add_item(request["list"])
         item = self.lists[request["list"]]["items"][item_id]
-        for field in ("title", "due", "completed"):
+        completed = request.get("completed", item["completed"])
+        if completed != item["completed"]:
+            item["completed_on"] = self.today if completed else None
+        for field in ("title", "notes", "due", "completed"):
             if field in request:
                 item[field] = request[field]
-        item["url"] = request["marker"]
-        if "note" in request:
-            note = request["note"]
-            item["notes"] = (
-                f"{note}\n{request['marker']}" if note else request["marker"]
-            )
+        # an address the user put there stays
+        if not item["url"] or is_marker(item["url"]):
+            item["url"] = request["marker"]
         return {"ok": True, "id": item_id}
 
     def _remove(self, request: dict) -> dict:

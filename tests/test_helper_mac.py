@@ -2,7 +2,7 @@
 
     HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
 
-It asks macOS for access to Reminders and creates two throwaway lists in the
+It asks macOS for access to Reminders and creates three throwaway lists in the
 iCloud account. No operation removes a list, so they stay there, empty.
 """
 
@@ -16,7 +16,7 @@ import pytest
 from helper_contract import check_refusals
 
 from haushalt.bridge_eventkit import EventKitBridge
-from haushalt.ownlist import Content, Create, Delete, OwnList, Result, Update
+from haushalt.ownlist import Content, Create, Delete, OwnList, Record, Update
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or os.environ.get("HAUSHALT_MAC_TEST") != "1",
@@ -49,17 +49,41 @@ def test_a_reminder_is_created_moved_and_removed_in_throwaway_lists(bridge):
     assert own.request_access(), "access to Reminders was not granted"
     name = f"Haushalt Test {secrets.token_hex(3)}"
     tool = own.ensure(None, name)
-    other = own.ensure(None, f"{name} B")
-    assert tool != other
+    other = own.ensure(None, name)
+    assert other != tool, "a list of the same name was adopted"
     assert own.ensure(tool, name) == tool
     check_refusals(bridge, tool, other)
 
-    rid, ledger = "r_probe", {"r_probe"}
+    rid = "r_probe"
+    marker = f"haushalt-tool://r/{rid}"
     create = Create(rid, Content("Probe", "Notiz", "2030-01-05T09:00"))
-    assert own.apply(tool, ledger, [create]) == [Result(rid, "done")]
+    [created] = own.apply(tool, {rid: Record(None, None, None)}, [create])
+    assert created.outcome == "done"
+    ledger = {rid: Record(created.item_id, "Probe", "Notiz")}
+
+    # The stored list is gone or unknown: neither the same name nor the marker
+    # inside makes the existing list the tool's.
+    gone = own.ensure("gone-id", name)
+    assert gone not in (tool, other)
+
+    typed = f"Notiz\n{marker}\nvon Hand"
+    answer = bridge.call(
+        {
+            "op": "save",
+            "list": tool,
+            "item": created.item_id,
+            "marker": marker,
+            "notes": f"{typed}\n{marker}",
+        }
+    )
+    assert answer["ok"], answer
     move = Update(rid, Content("Probe", "Notiz", "2030-02-01T09:00"))
-    assert own.apply(tool, ledger, [move]) == [Result(rid, "done")]
+    [moved] = own.apply(tool, ledger, [move])
+    assert (moved.outcome, moved.item_id) == ("done", created.item_id)
     [seen] = own.fetch(tool, ledger).seen
     assert seen.due == "2030-02-01T09:00"
-    assert own.apply(tool, ledger, [Delete(rid)]) == [Result(rid, "done")]
+    [item] = bridge.call({"op": "fetch", "list": tool})["items"]
+    assert item["notes"] == f"Notiz\nvon Hand\n{marker}"
+    [removed] = own.apply(tool, ledger, [Delete(rid)])
+    assert removed.outcome == "done"
     assert own.fetch(tool, ledger).seen == []

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import haushalt
+from haushalt.bridge import MARKER_PATTERN
 from haushalt.bridge_eventkit import EventKitBridge
 
 
@@ -15,6 +16,11 @@ def helper(tmp_path, body):
     path.write_text(f"#!{sys.executable}\nimport json, sys, time\n{body}\n")
     path.chmod(0o755)
     return path
+
+
+def test_what_the_helper_wrote_to_stderr_is_in_the_answer(tmp_path):
+    path = helper(tmp_path, "sys.exit('kaputt')")
+    assert "kaputt" in EventKitBridge(path).call({"op": "fetch"})["message"]
 
 
 def test_the_request_goes_in_and_the_answer_comes_out_as_json(tmp_path):
@@ -31,7 +37,7 @@ def test_the_request_goes_in_and_the_answer_comes_out_as_json(tmp_path):
         "print('not json')",
         "print('[]')",
         "print('{\"ok\": true}'); sys.exit(1)",
-        "time.sleep(5)",
+        "time.sleep(5); print('{\"ok\": true}')",
         None,
     ],
     ids=["crash", "garbage", "no object", "bad exit", "hangs", "not built"],
@@ -87,3 +93,21 @@ def test_the_helper_cannot_remove_a_list_or_many_reminders():
     ops = re.search(r"let operations = \[(.*?)\]", code, re.DOTALL)
     assert ops is not None
     assert re.findall(r'"(\w+)":', ops[1]) == ["ensure_list", "fetch", "save", "remove"]
+
+
+def swift() -> str:
+    source = Path(haushalt.__file__).parent.parent / "helper" / "reminders.swift"
+    return source.read_text(encoding="utf-8")
+
+
+def test_the_helper_finds_a_list_by_its_id_only():
+    """Adopting a list by name or content needs the lists to be gone through."""
+    code = swift()
+    assert "calendars(" not in code
+    assert "defaultCalendar" not in code
+    assert code.count("calendar(withIdentifier:") == 2  # ensureList and list
+
+
+def test_the_helper_reads_a_marker_as_the_tool_does():
+    assert f'"^{MARKER_PATTERN}$"' in swift()
+    assert "item.url == nil || isMarker(item.url!.absoluteString)" in swift()
