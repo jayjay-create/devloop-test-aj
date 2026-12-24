@@ -15,20 +15,67 @@ class Clock(Protocol):
     def today(self) -> date: ...
 
 
+class Invalid(Exception):
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+UNITS = ("days", "weeks", "months", "years")
+MODES = ("after_completion", "fixed")
+
+
+def _is_count(value: object, lowest: int, highest: int) -> bool:
+    return type(value) is int and lowest <= value <= highest
+
+
 def _entry_from(draft: dict) -> dict:
-    n, unit = draft["every"]
+    """Check what was typed and turn it into a stored entry."""
+    if not isinstance(draft, dict):
+        raise Invalid("draft", "Die Angaben sind unvollständig.")
+    kind = draft.get("kind")
+    if kind not in tuple(plan.DEFAULT_LEAD_DAYS):
+        raise Invalid("kind", "Bitte Wartung oder Prüftermin wählen.")
+    title = draft.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise Invalid("title", "Bitte einen Namen eingeben.")
+    note = draft.get("note", "")
+    if not isinstance(note, str):
+        raise Invalid("note", "Die Notiz muss ein Text sein.")
+    try:
+        first_due = date.fromisoformat(draft.get("first_due"))
+    except (TypeError, ValueError):
+        raise Invalid("first_due", "Bitte ein Datum eingeben.") from None
+    every = draft.get("every")
+    if not (
+        isinstance(every, list)
+        and len(every) == 2
+        and _is_count(every[0], 1, 1000)
+        and every[1] in UNITS
+    ):
+        raise Invalid("every", "Bitte eine Wiederholung ab 1 eingeben.")
+    try:
+        shift(first_due, every[0], every[1])
+    except (OverflowError, ValueError):
+        raise Invalid("every", "Die Wiederholung reicht zu weit.") from None
+    mode = draft.get("mode")
+    if mode not in MODES:
+        raise Invalid("mode", "Bitte die Zählweise wählen.")
     lead_days = draft.get("lead_days")
+    if lead_days is None:
+        lead_days = plan.DEFAULT_LEAD_DAYS[kind]
+    elif not _is_count(lead_days, 0, 3650):
+        raise Invalid("lead_days", "Die Erinnerung braucht 0 bis 3650 Tage.")
     return {
-        "kind": draft["kind"],
-        "title": draft["title"],
-        "note": draft["note"],
-        "lead_days": (
-            plan.DEFAULT_LEAD_DAYS[draft["kind"]] if lead_days is None else lead_days
-        ),
-        "every": [n, unit],
-        "mode": draft["mode"],
-        "anchor": draft["first_due"],
-        "due": draft["first_due"],
+        "kind": kind,
+        "title": title.strip(),
+        "note": note,
+        "lead_days": lead_days,
+        "every": list(every),
+        "mode": mode,
+        "anchor": first_due.isoformat(),
+        "due": first_due.isoformat(),
         "last_done": None,
     }
 

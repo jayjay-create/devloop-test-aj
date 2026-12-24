@@ -1,6 +1,7 @@
+import pytest
 from drafts import CAR_INSPECTION, SMOKE_DETECTOR
 
-from haushalt.household import Household
+from haushalt.household import Household, Invalid
 
 
 def items(wall):
@@ -75,4 +76,33 @@ def test_preview_names_the_dates_and_saves_nothing(data_file, clock):
         "due_text": "12.01.2027",
         "next": "2027-07-12",
     }
+    assert not data_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"kind": "birthday"}, "kind"),
+        ({"title": "  "}, "title"),
+        ({"note": None}, "note"),
+        ({"first_due": "12.01.2027"}, "first_due"),
+        ({"every": [0, "months"]}, "every"),
+        ({"every": [1, "fortnights"]}, "every"),
+        ({"every": [True, "months"]}, "every"),
+        ({"every": 6}, "every"),
+        ({"first_due": "9999-12-31"}, "every"),
+        ({"mode": "whenever"}, "mode"),
+        ({"lead_days": -1}, "lead_days"),
+    ],
+)
+def test_an_invalid_draft_is_refused_and_nothing_is_saved(
+    data_file, clock, change, field
+):
+    home = Household(data_file, clock)
+
+    with pytest.raises(Invalid) as refused:
+        home.add(SMOKE_DETECTOR | change)
+
+    assert refused.value.field == field
+    assert refused.value.message
     assert not data_file.exists()
