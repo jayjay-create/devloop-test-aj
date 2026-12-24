@@ -1,11 +1,12 @@
 """The tool's own list in Apple Reminders, and which items in it are its own."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from haushalt.bridge import (
     MARKER_PREFIX,
     Bridge,
+    holds_marker,
     marker_of,
     marker_places,
 )
@@ -76,7 +77,7 @@ class Seen:
     due: str | None
     completed: bool
     completed_on: str | None
-    item_id: str | None  # to record; None where the item is not the tool's to write
+    item_id: str | None  # the recorded one, or the one to record; else None
 
 
 @dataclass(frozen=True)
@@ -100,14 +101,16 @@ def _claim(item: dict) -> str | None:
 
 
 def _is_own(item: dict, rid: str, record: Record) -> bool:
-    """Whether the only item that names `rid` may be changed or removed.
+    """Whether the item of `rid` may be changed or removed.
 
-    A copy names it too, so the recorded Apple id decides. Before the id is
-    recorded, only an item that still carries the marker in both places counts.
+    The recorded Apple id says which item it is, whatever was typed into it; the
+    marker must only not have been removed. Before the id is recorded, only an
+    item that still carries the marker in both places counts.
     """
+    marker = MARKER_PREFIX + rid
     if record.item_id is not None:
-        return item["id"] == record.item_id
-    return marker_places(item) == (MARKER_PREFIX + rid,) * 2
+        return item["id"] == record.item_id and holds_marker(item, marker)
+    return marker_places(item) == (marker, marker)
 
 
 def _lines(text: str) -> str:
@@ -154,14 +157,22 @@ class OwnList:
         """Ask macOS for access to Reminders; it shows a prompt the first time."""
         return self._call("request_access")["granted"]
 
-    def _items(self, list_id: str, rids: Collection[str]) -> dict[str, list[dict]]:
-        """The items of this list by the id that they name."""
-        found: dict[str, list[dict]] = {}
-        for item in self._call("fetch", list=list_id)["items"]:
-            if item["list"] != list_id:
-                continue
+    def _items(
+        self, list_id: str, ledger: Mapping[str, Record]
+    ) -> dict[str, list[dict]]:
+        """The items of this list by the reminder they are, the recorded one first."""
+        answer = self._call("fetch", list=list_id)["items"]
+        items = {item["id"]: item for item in answer if item["list"] == list_id}
+        found = {
+            rid: [items[record.item_id]]
+            for rid, record in ledger.items()
+            if record.item_id in items
+        }
+        recorded = {item["id"] for of_rid in found.values() for item in of_rid}
+        # what an item says counts only where its id is not recorded
+        for item_id, item in items.items():
             rid = _claim(item)
-            if rid is not None and rid in rids:
+            if item_id not in recorded and rid is not None and rid in ledger:
                 found.setdefault(rid, []).append(item)
         return found
 
@@ -172,7 +183,9 @@ class OwnList:
             for item in items:
                 # Reading changes nothing, so a copy or a changed id is read
                 # too: a tick must not be lost.
-                own = len(items) == 1 and _is_own(item, rid, ledger[rid])
+                known = item["id"] == ledger[rid].item_id or (
+                    len(items) == 1 and _is_own(item, rid, ledger[rid])
+                )
                 seen.append(
                     Seen(
                         rid,
@@ -180,7 +193,7 @@ class OwnList:
                         item["due"],
                         item["completed"],
                         item["completed_on"],
-                        item["id"] if own else None,
+                        item["id"] if known else None,
                     )
                 )
         duplicates = frozenset(rid for rid, items in found.items() if len(items) > 1)
@@ -206,7 +219,7 @@ class OwnList:
             return "unknown", None
         record = ledger[op.rid]
         marker = MARKER_PREFIX + op.rid
-        items = self._items(list_id, {op.rid}).get(op.rid, [])
+        items = self._items(list_id, ledger).get(op.rid, [])
         if not items:
             if not isinstance(op, Create):
                 return "missing", None

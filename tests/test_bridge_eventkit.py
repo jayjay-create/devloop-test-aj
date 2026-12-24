@@ -113,6 +113,8 @@ def test_the_helper_reads_a_marker_as_the_tool_does():
     assert "item.url == nil || isMarker(item.url!.absoluteString)" in swift()
 
 
-def test_the_helper_takes_the_id_from_the_url_first():
-    assert "let named = isMarker(url) ? url : lastLine" in swift()
-    assert "named == marker" in swift()
+def test_the_helper_writes_only_an_item_of_the_list_that_holds_the_marker():
+    check = swift().split("func ownItem(")[1].split("func ")[0]
+    assert "item.calendar.calendarIdentifier == given.calendarIdentifier," in check
+    assert "url.contains(marker) || notes.contains(marker)" in check
+    assert 'throw Refusal(code: "not_owned")' in check

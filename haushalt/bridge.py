@@ -25,7 +25,7 @@ def marker_places(item: dict) -> tuple[str, str]:
 
 
 def marker_of(item: dict) -> str | None:
-    """The marker that says which reminder an item is.
+    """The marker that says which reminder an item of unknown id is.
 
     The URL decides: the notes are typed into, so their last line counts only
     where the URL is no marker.
@@ -33,6 +33,11 @@ def marker_of(item: dict) -> str | None:
     url, last_line = marker_places(item)
     named = url if is_marker(url) else last_line
     return named if is_marker(named) else None
+
+
+def holds_marker(item: dict, marker: str) -> bool:
+    """Whether the marker still stands anywhere in the item, typed around or not."""
+    return marker in (item["url"] or "") or marker in (item["notes"] or "")
 
 
 def _refusal(code: str) -> dict:
@@ -85,7 +90,7 @@ class FakeBridge:
                 request.get("item") in f["items"] for f in self.lists.values()
             )
             return "not_owned" if elsewhere else "missing"
-        return None if marker_of(item) == marker else "not_owned"
+        return None if holds_marker(item, marker) else "not_owned"
 
     def _ensure_list(self, request: dict) -> dict:
         if request["id"] in self.lists:

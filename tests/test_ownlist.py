@@ -144,9 +144,9 @@ def test_a_marked_item_of_another_list_is_neither_seen_nor_touched():
     ids=["no marker", "marker not last", "text after the id"],
 )
 def test_an_item_without_the_marker_is_left_alone(bridge, own, tool, fields):
-    item_id = bridge.add_item(tool, title="Alt", **fields)
+    bridge.add_item(tool, title="Alt", **fields)
     before = everything(bridge)
-    ledger = {"r_1": record(item_id), "r_2": NEW}
+    ledger = {"r_1": NEW}
     assert own.fetch(tool, ledger).seen == []
     # chosen here, not left to the refusal of the bridge
     assert set(outcomes(own.apply(tool, ledger, changes("r_1")))) <= {
@@ -297,7 +297,7 @@ def test_of_two_items_with_one_marker_neither_is_touched(bridge, own, tool, copy
     ledger = {"r_1": record(item_id)}
     listing = own.fetch(tool, ledger)
     assert listing.duplicates == {"r_1"}
-    assert [seen.item_id for seen in listing.seen] == [None, None]
+    assert [seen.item_id for seen in listing.seen] == [item_id, None]
     ops = [Create("r_1", CONTENT), *changes("r_1")]
     assert outcomes(own.apply(tool, ledger, ops)) == ["duplicate"] * 4
     assert everything(bridge) == before
@@ -387,9 +387,83 @@ def test_a_word_typed_straight_after_the_id_changes_nothing(bridge, own, tool, t
     assert bridge.lists[tool]["items"] == {}
 
 
-def test_a_marker_in_the_url_says_which_reminder_an_item_is(bridge, own, tool):
+def test_a_marker_in_the_url_says_which_reminder_an_unrecorded_item_is(
+    bridge, own, tool
+):
+    bridge.add_item(tool, url=MARKER, notes="haushalt-tool://r/r_2")
+    ledger = {"r_1": NEW, "r_2": NEW}
+    assert [s.rid for s in own.fetch(tool, ledger).seen] == ["r_1"]
+
+
+def test_the_recorded_id_says_which_reminder_an_item_is(bridge, own, tool):
     item_id = bridge.add_item(tool, url=MARKER, notes="haushalt-tool://r/r_2")
     ledger = {"r_1": NEW, "r_2": record(item_id)}
-    assert [s.rid for s in own.fetch(tool, ledger).seen] == ["r_1"]
-    ops = [Delete("r_2"), Delete("r_1")]
-    assert outcomes(own.apply(tool, ledger, ops)) == ["missing", "foreign"]
+    assert [(s.rid, s.item_id) for s in own.fetch(tool, ledger).seen] == [
+        ("r_2", item_id)
+    ]
+    ops = [Delete("r_1"), Delete("r_2")]
+    assert outcomes(own.apply(tool, ledger, ops)) == ["missing", "done"]
+
+
+THEIRS = "https://example.org/filter"
+TYPED = {
+    "own address, no space": (THEIRS, f"Keller\n{MARKER}ok"),
+    "no address, after a space": (None, f"Keller\n{MARKER} ok"),
+    "own address, line below": (THEIRS, f"Keller\n{MARKER}\nmorgen"),
+    "edited address, letters": (f"{MARKER}ok", f"Keller\n{MARKER}ok"),
+    "edited address, digits": (f"{MARKER}2", f"Keller\n{MARKER}2"),
+}
+
+
+@pytest.mark.parametrize(("url", "notes"), TYPED.values(), ids=TYPED)
+@pytest.mark.parametrize(
+    "op",
+    [Update("r_1", CONTENT), Complete("r_1"), Delete("r_1"), Create("r_1", CONTENT)],
+    ids=["update", "complete", "delete", "create"],
+)
+def test_typed_text_does_not_decide_which_item_is_recorded(
+    bridge, own, tool, url, notes, op
+):
+    kept = create(own, tool, "Alt", "Keller")
+    item = written(bridge, tool)
+    item.update(url=url, notes=notes, completed=True, completed_on="2027-01-03")
+    [seen] = own.fetch(tool, {"r_1": kept}).seen
+    assert (seen.completed_on, seen.item_id) == ("2027-01-03", kept.item_id)
+    assert outcomes(own.apply(tool, {"r_1": kept}, [op])) == ["done"]
+    left = [] if isinstance(op, Delete) else [kept.item_id]
+    assert list(bridge.lists[tool]["items"]) == left
+
+
+@pytest.mark.parametrize("url", [None, THEIRS], ids=["no address", "own address"])
+def test_a_recorded_item_without_the_marker_is_read_and_not_written(
+    bridge, own, tool, url
+):
+    kept = create(own, tool, "Alt", "Keller")
+    item = written(bridge, tool)
+    item.update(url=url, notes="Keller", completed=True, completed_on="2027-01-03")
+    before = everything(bridge)
+    [seen] = own.fetch(tool, {"r_1": kept}).seen
+    assert (seen.completed_on, seen.item_id) == ("2027-01-03", kept.item_id)
+    ops = [Create("r_1", CONTENT), *changes("r_1")]
+    assert outcomes(own.apply(tool, {"r_1": kept}, ops)) == ["foreign"] * 4
+    assert everything(bridge) == before
+
+
+def test_a_copy_takes_neither_tick_nor_identity_from_the_recorded_item(
+    bridge, own, tool
+):
+    kept = create(own, tool)
+    written(bridge, tool).update(
+        url=None, notes=f"{MARKER}ok", completed=True, completed_on="2027-01-03"
+    )
+    bridge.add_item(tool, url=MARKER, notes=MARKER)
+    before = everything(bridge)
+    listing = own.fetch(tool, {"r_1": kept})
+    assert [(s.item_id, s.completed_on) for s in listing.seen] == [
+        (kept.item_id, "2027-01-03"),
+        (None, None),
+    ]
+    assert listing.duplicates == {"r_1"}
+    ops = [Create("r_1", CONTENT), *changes("r_1")]
+    assert outcomes(own.apply(tool, {"r_1": kept}, ops)) == ["duplicate"] * 4
+    assert everything(bridge) == before
