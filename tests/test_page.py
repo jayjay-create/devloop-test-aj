@@ -793,3 +793,16 @@ def test_one_term_is_ticked_while_the_write_of_another_runs(page: Page, program)
     page.evaluate("0")
 
     assert len(held) == 2
+
+
+def test_cancelling_a_contract_deleted_elsewhere_says_so_and_redraws(
+    page: Page, program, data_file
+):
+    add_contract(page, program)
+    seed(data_file, ["Alpha"])
+    page.on("dialog", lambda dialog: dialog.accept())
+
+    page.get_by_role("button", name="Gekündigt").click()
+
+    expect(page.get_by_role("alert")).to_have_text(GONE)
+    expect(page.get_by_role("listitem")).to_contain_text("Alpha")
