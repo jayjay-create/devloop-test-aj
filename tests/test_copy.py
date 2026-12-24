@@ -116,6 +116,22 @@ def test_a_good_copy_is_not_replaced_by_what_cannot_be_read(
     assert copy_of(icloud).read_bytes() == good
 
 
+def test_data_of_the_copys_own_origin_that_cannot_be_read_is_not_copied(
+    data_file, clock, icloud, good
+):
+    # edited by hand: the copy would take it for its own document
+    held = json.loads(good)
+    [entry] = held["entries"].values()
+    entry["due"] = "24.12.2027"
+    data_file.write_text(json.dumps(held), encoding="utf-8")
+
+    home = with_reminders(data_file, clock, icloud)
+    home.copy()
+    home.run()
+
+    assert copy_of(icloud).read_bytes() == good
+
+
 def test_a_copy_that_cannot_be_written_leaves_nothing_behind(data_file, clock, icloud):
     copy_of(icloud).mkdir(parents=True)  # a folder where the file belongs
 

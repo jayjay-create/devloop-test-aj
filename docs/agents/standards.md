@@ -56,3 +56,5 @@ The rules of this project beyond what a tool enforces.
   runs.
 - Two messages on the page never share a line, and a command the person is to
   type stands on its own.
+- A guard that stands before or behind another one has a test case that only it
+  stops.
