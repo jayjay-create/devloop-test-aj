@@ -267,8 +267,8 @@ UNREADABLE_PROBLEM = {
 
 
 # What keeps a run from its work, and what the person does about it. HELPER
-# stands for the path of the helper, DATA for that of the data file, INSTALL for
-# the command that runs the install script from any folder.
+# stands for the path of the helper, DATA for that of the data file. A command to
+# type is never part of the sentence; the page sets it apart.
 INSTALL_SCRIPT = Path(__file__).with_name("install.py")
 ACCESS_PROBLEM = (
     "reminders_denied",
@@ -277,7 +277,7 @@ ACCESS_PROBLEM = (
         "nachgetragen, sobald der Zugriff da ist. Wurde er abgelehnt, erlaube ihn "
         "unter Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen. Wurde "
         "noch nie gefragt, führe im Terminal die Installation noch einmal aus und "
-        "bestätige die Nachfrage: INSTALL"
+        "bestätige die Nachfrage. Der Befehl dafür:"
     ),
 )
 BRIDGE_PROBLEMS = {
@@ -293,8 +293,8 @@ BRIDGE_PROBLEMS = {
         "reminders_no_helper",
         (
             "Das Hilfsprogramm für Erinnerungen lässt sich nicht starten: HELPER. "
-            "Führe im Terminal die Installation noch einmal aus; sie baut es neu: "
-            "INSTALL"
+            "Führe im Terminal die Installation noch einmal aus; sie baut es neu. "
+            "Der Befehl dafür:"
         ),
     ),
 }
@@ -334,6 +334,8 @@ COPY_HELD_PROBLEM = (
         "in iCloud Drive um; spätestens nach fünf Minuten wird wieder kopiert."
     ),
 )
+# the problems whose remedy is to install once more
+INSTALL_AGAIN = {"reminders_denied", "reminders_no_helper"}
 WARNING_TEXTS = {
     "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
     "beiden wird geändert. Lösche die Kopie in Erinnerungen.",
@@ -348,11 +350,13 @@ def _problem(
 ) -> dict:
     code, text = template
     named = "<Pfad zum Hilfsprogramm>" if helper is None else shlex.quote(str(helper))
-    install = shlex.join([sys.executable, str(INSTALL_SCRIPT)])
-    text = text.replace("INSTALL", install).replace("HELPER", named)
+    text = text.replace("HELPER", named)
     if data is not None:
         text = text.replace("DATA", str(data))
-    return {"code": code, "text": text}
+    problem = {"code": code, "text": text}
+    if code in INSTALL_AGAIN:
+        problem["command"] = shlex.join([sys.executable, str(INSTALL_SCRIPT)])
+    return problem
 
 
 def _warning(code: str, title: str) -> dict:

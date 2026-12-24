@@ -1220,21 +1220,19 @@ class Answering:
 
 
 @pytest.mark.parametrize(
-    ("code", "said"),
+    ("code", "said", "command"),
     [
-        ("no_account", ["iCloud", "Systemeinstellungen"]),
-        ("no_helper", ["/opt/my tools/reminders", INSTALL_COMMAND]),
-        ("failed", ["Ausgabe des Servers", "starte den Server neu"]),
+        ("no_account", ["iCloud", "Systemeinstellungen"], None),
+        ("no_helper", ["/opt/my tools/reminders", "Befehl"], INSTALL_COMMAND),
+        ("failed", ["Ausgabe des Servers", "starte den Server neu"], None),
         (
             "no_access",
-            [
-                INSTALL_COMMAND,
-                "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen",
-            ],
+            ["Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen", "Befehl"],
+            INSTALL_COMMAND,
         ),
     ],
 )
-def test_each_failure_says_what_to_do(data_file, clock, code, said):
+def test_each_failure_says_what_to_do(data_file, clock, code, said, command):
     home = Household(
         data_file,
         clock,
@@ -1247,6 +1245,9 @@ def test_each_failure_says_what_to_do(data_file, clock, code, said):
     [problem] = home.wall()["problems"]
     for part in said:
         assert part in problem["text"]
+    # set apart, never inside the sentence
+    assert problem.get("command") == command
+    assert "install.py" not in problem["text"]
 
 
 @pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
