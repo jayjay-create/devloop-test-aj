@@ -1,6 +1,7 @@
 """The HTTP interface and the static page, on 127.0.0.1 only."""
 
 import json
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,12 +62,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if not (
-            self.headers.get_content_type() == "application/json"
-            and self.headers.get(CUSTOM_HEADER)
-            and self.headers.get_all("Origin") == [f"http://{self.server.host}"]
-        ):
-            self._refuse()
+        if not self._may_write():
             return
         household = self.server.household
         routes = {"/api/entries": household.add, "/api/preview": household.preview}
@@ -74,8 +70,21 @@ class _Handler(BaseHTTPRequestHandler):
         if action is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        self._write(lambda: action(json.loads(self._body())))
+
+    def _may_write(self) -> bool:
+        if (
+            self.headers.get_content_type() == "application/json"
+            and self.headers.get(CUSTOM_HEADER)
+            and self.headers.get_all("Origin") == [f"http://{self.server.host}"]
+        ):
+            return True
+        self._refuse()
+        return False
+
+    def _write(self, action: Callable[[], dict]) -> None:
         try:
-            answer = action(json.loads(self._body()))
+            answer = action()
         except Invalid as invalid:
             self._json(
                 HTTPStatus.BAD_REQUEST,
