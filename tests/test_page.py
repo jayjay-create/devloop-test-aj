@@ -1,5 +1,6 @@
 """The page in a real browser against the real server, started as a program."""
 
+import itertools
 import json
 import re
 import selectors
@@ -239,7 +240,8 @@ def test_a_change_shows_the_current_values_and_stores_the_new_ones(
     expect(page.get_by_label("Art")).to_have_value("inspection")
     expect(page.get_by_label("Name")).to_have_value("TÜV")
     expect(page.get_by_label("Notiz")).to_have_value("im Flur")
-    expect(page.get_by_label("Termin")).to_have_value("2099-01-12")
+    label = page.get_by_label("Termin", exact=True)
+    expect(label).to_have_value("2099-01-12")
     expect(page.get_by_label("Wiederholung alle")).to_have_value("3")
     expect(page.get_by_label("Einheit")).to_have_value("weeks")
     expect(page.get_by_label("Zählweise")).to_have_value("fixed")
@@ -306,13 +308,24 @@ def test_a_form_opened_while_an_entry_is_fetched_is_left_alone(page: Page, progr
     add_fixed(page, program)
     held = []
     page.route("**/api/entries/*", lambda route: held.append(route))
+    # Tells when the page has done what it does with the answer: a timer runs
+    # only after everything that waited for the body.
+    page.evaluate(
+        "() => {"
+        "const read = Response.prototype.json;"
+        "Response.prototype.json = async function () {"
+        "  const body = await read.call(this);"
+        "  setTimeout(() => { document.body.dataset.handled = 'yes'; });"
+        "  return body;"
+        "};"
+        "}"
+    )
     page.get_by_role("button", name="Ändern").click()
     page.get_by_role("button", name="Neuer Eintrag").click()
     page.get_by_label("Name").fill("neu getippt")
 
-    with page.expect_response("**/api/entries/*"):
-        held[0].continue_()
-    page.wait_for_timeout(200)
+    held[0].continue_()
+    expect(page.locator("body")).to_have_attribute("data-handled", "yes")
 
     expect(page.get_by_label("Name")).to_have_value("neu getippt")
 
@@ -464,3 +477,94 @@ def test_a_double_click_on_change_reaches_no_other_row(page: Page, program, data
 
     expect(page.get_by_label("Name")).to_have_value("Job 28")
     expect(page.get_by_role("alert")).to_have_count(0)
+
+
+GONE = "Den Eintrag gibt es nicht mehr."
+
+
+def test_changing_an_entry_deleted_elsewhere_says_so_and_redraws(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    expect(page.get_by_role("listitem")).to_have_count(2)
+    seed(data_file, ["Alpha"])
+
+    page.get_by_role("button", name="Ändern").last.click()
+
+    expect(page.get_by_role("alert")).to_have_text(GONE)
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    expect(page.get_by_label("Name")).to_be_hidden()
+
+
+def test_saving_an_entry_deleted_elsewhere_says_so_and_redraws(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    page.get_by_role("button", name="Ändern").last.click()
+    page.get_by_label("Name").fill("halb geändert")
+    seed(data_file, ["Alpha"])
+
+    page.get_by_role("button", name="Speichern").click()
+
+    expect(page.get_by_role("alert")).to_have_text(GONE)
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+def test_a_late_refusal_of_a_save_is_still_shown(page: Page, program, reopened):
+    add_fixed(page, program)
+    held = []
+    page.route("**/api/entries", lambda route: held.append(route))
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    add(page, "Wartung", "   ", "2099-02-01")
+    page.get_by_role("button", name="Schließen").click()
+    if reopened:
+        page.get_by_role("button", name="Neuer Eintrag").click()
+
+    held[0].continue_()
+
+    expect(page.get_by_role("alert")).to_have_text("Bitte einen Namen eingeben.")
+
+
+def test_a_tick_button_works_again_after_its_write(page: Page, program):
+    add_fixed(page, program)
+    page.get_by_role("button", name="Abhaken").click()
+    expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+
+    page.get_by_role("button", name="Abhaken").click()
+
+    expect(page.get_by_role("listitem")).to_contain_text("31.03.2099")
+
+
+def test_a_new_entry_after_a_change_is_added_beside_it(page: Page, program):
+    add_fixed(page, program)
+    page.get_by_role("button", name="Ändern").click()
+    page.get_by_label("Name").fill("geändert")
+    page.get_by_role("button", name="Speichern").click()
+    expect(page.get_by_label("Name")).to_be_hidden()
+
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    add(page, "Wartung", "zweiter", "2099-02-01")
+
+    expect(page.get_by_role("listitem")).to_contain_text(["geändert", "zweiter"])
+
+
+def test_the_buttons_of_a_row_stand_apart_and_wrap_together(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    buttons = page.get_by_role("listitem").get_by_role("button")
+    expect(buttons).to_have_count(3)
+
+    # every width at which the row can break between two of its parts
+    for width in range(250, 700, 10):
+        page.set_viewport_size({"width": width, "height": 600})
+        boxes = [button.bounding_box() for button in buttons.all()]
+        assert len({box["y"] for box in boxes if box}) == 1, width
+        for left, right in itertools.pairwise(boxes):
+            assert left and right
+            assert right["x"] - (left["x"] + left["width"]) >= 4, width

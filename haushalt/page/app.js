@@ -4,6 +4,7 @@ const find = (id) => document.getElementById(id);
 const form = find("form");
 
 const NO_ANSWER = "Der Server antwortet nicht.";
+const GONE = "Den Eintrag gibt es nicht mehr.";
 const WRITE_HEADERS = {
   "Content-Type": "application/json",
   "X-Haushalt": "1",
@@ -34,15 +35,18 @@ function line(item) {
     part.textContent = text;
     row.append(part);
   }
+  const actions = document.createElement("span");
+  actions.className = "actions";
   if (item.can.includes("tick")) {
-    row.append(button("Abhaken", () => tick(item.ref)));
+    actions.append(button("Abhaken", () => tick(item.ref)));
   }
   if (item.can.includes("change")) {
-    row.append(button("Ändern", () => openChange(item.ref.entry)));
+    actions.append(button("Ändern", () => openChange(item.ref.entry)));
   }
   if (item.can.includes("delete")) {
-    row.append(button("Löschen", () => remove(item)));
+    actions.append(button("Löschen", () => remove(item)));
   }
+  row.append(actions);
   return row;
 }
 
@@ -164,10 +168,18 @@ async function openChange(id) {
     // Another form may have been opened while this entry was fetched.
     if (!form.hidden) return;
     if (entry) showForm(entry);
+    else if (response.status === 404) await sayGone();
     else showProblems(["Der Eintrag lässt sich nicht lesen."]);
   } catch {
     showProblems([NO_ANSWER]);
   }
+}
+
+// The entry asked for is not there: draw the wall as it is now and say so,
+// unless the wall itself names a problem.
+async function sayGone() {
+  const wall = await load();
+  if (wall?.problems.length === 0) showProblems([GONE]);
 }
 
 function leadDaysValue(typed) {
@@ -202,13 +214,16 @@ async function save(event) {
   const [method, url, body] = edited
     ? ["PUT", `/api/entries/${edited.id}`, { ...draft(), seen_due: edited.due }]
     : ["POST", "/api/entries", draft()];
+  // A closed or replaced form shows nothing: the problems line takes over.
   const say = (text) => {
-    if (sent === opening) showError(text);
+    if (sent === opening && !form.hidden) showError(text);
     else showProblems([text]);
   };
   try {
     const { response, answer } = await send(method, url, body);
     if (!response.ok) {
+      // First the redraw: it would wipe what is said on the problems line.
+      if (response.status === 404) await load();
       say(answer.error);
       return;
     }
@@ -224,7 +239,9 @@ async function save(event) {
 async function load() {
   try {
     const response = await fetch("/api/wall");
-    render(await response.json());
+    const wall = await response.json();
+    render(wall);
+    return wall;
   } catch {
     showProblems([NO_ANSWER]);
   }
