@@ -50,7 +50,11 @@ function button(text, action) {
   const control = document.createElement("button");
   control.type = "button";
   control.textContent = text;
-  control.addEventListener("click", action);
+  // The list redraws and re-sorts under the pointer, so the second click of a
+  // double click would reach a button nobody aimed at.
+  control.addEventListener("click", (event) => {
+    if (event.detail <= 1) action();
+  });
   return control;
 }
 

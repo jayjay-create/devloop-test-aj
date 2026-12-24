@@ -5,10 +5,11 @@ import re
 import selectors
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 ROOT = Path(__file__).parent.parent
 
@@ -376,3 +377,90 @@ def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, pr
 
     expect(page.get_by_role("alert")).to_have_text("Den Eintrag gibt es nicht mehr.")
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+
+def seed(data_file: Path, titles: list[str]) -> None:
+    """Fixed yearly jobs, due one day after the other in January 2099."""
+    entry = {
+        "kind": "maintenance",
+        "note": "",
+        "lead_days": 7,
+        "every": [1, "years"],
+        "mode": "fixed",
+        "last_done": None,
+    }
+    entries = {
+        f"e_{number:02}": entry
+        | {"title": title, "anchor": f"2099-01-{number:02}"}
+        | {"due": f"2099-01-{number:02}"}
+        for number, title in enumerate(titles, start=1)
+    }
+    data_file.parent.mkdir(exist_ok=True)
+    data = {"schema": 1, "list": {}, "entries": entries, "reminders": {}}
+    data_file.write_text(json.dumps(data))
+
+
+def double_click(page: Page, control: Locator, redrawn: Callable[[], None]) -> None:
+    """Two clicks of one double click, the second after the page has redrawn."""
+    box = control.bounding_box()
+    assert box
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.up()
+    redrawn()
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+    # A round trip, so that what the click set off has been reported.
+    page.evaluate("0")
+
+
+@pytest.mark.parametrize("titles", [["Alpha", "Gamma"], ["Alpha"]])
+def test_a_double_click_ticks_once(page: Page, program, data_file, titles):
+    seed(data_file, titles)
+    page.goto(program.start())
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+
+    double_click(
+        page,
+        page.get_by_role("button", name="Abhaken").first,
+        lambda: expect(page.get_by_role("listitem").last).to_contain_text("2100"),
+    )
+
+    assert len([url for url in asked if url.endswith("/api/tick")]) == 1
+
+
+def test_a_double_click_deletes_once(page: Page, program, data_file):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    dialogs = []
+
+    def accept(dialog):
+        dialogs.append(dialog)
+        dialog.accept()
+
+    page.on("dialog", accept)
+
+    double_click(
+        page,
+        page.get_by_role("button", name="Löschen").first,
+        lambda: expect(page.get_by_role("listitem")).to_have_count(1),
+    )
+
+    assert len(dialogs) == 1
+
+
+def test_a_double_click_on_change_reaches_no_other_row(page: Page, program, data_file):
+    # Enough rows that the opening form puts an earlier row under the pointer.
+    page.set_viewport_size({"width": 1280, "height": 2000})
+    seed(data_file, [f"Job {number:02}" for number in range(1, 29)])
+    page.goto(program.start())
+
+    double_click(
+        page,
+        page.get_by_role("button", name="Ändern").last,
+        lambda: expect(page.get_by_label("Name")).to_be_visible(),
+    )
+
+    expect(page.get_by_label("Name")).to_have_value("Job 28")
+    expect(page.get_by_role("alert")).to_have_count(0)
