@@ -5,6 +5,8 @@ import copy
 import json
 import os
 import random
+import shlex
+import sys
 import threading
 from contextlib import contextmanager, nullcontext
 from datetime import date, time, timedelta
@@ -1202,6 +1204,11 @@ def test_a_list_whose_id_could_not_be_saved_is_used_again(
     assert stored(data_file)["list"]["id"] in bridge.lists
 
 
+# the install script by its full path, so that it runs from any folder
+SCRIPT = Path(__file__).parent.parent / "haushalt" / "install.py"
+INSTALL_COMMAND = f"{shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT))}"
+
+
 class Answering:
     """A bridge that refuses everything with one code."""
 
@@ -1216,12 +1223,12 @@ class Answering:
     ("code", "said"),
     [
         ("no_account", ["iCloud", "Systemeinstellungen"]),
-        ("no_helper", ["/opt/my tools/reminders", "--helper", "environment.md"]),
+        ("no_helper", ["/opt/my tools/reminders", INSTALL_COMMAND]),
         ("failed", ["Ausgabe des Servers", "starte den Server neu"]),
         (
             "no_access",
             [
-                """echo '{"op":"request_access"}' | '/opt/my tools/reminders'""",
+                INSTALL_COMMAND,
                 "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen",
             ],
         ),

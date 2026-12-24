@@ -4,6 +4,7 @@ import copy
 import logging
 import secrets
 import shlex
+import sys
 import threading
 from datetime import date, datetime
 from pathlib import Path
@@ -266,15 +267,17 @@ UNREADABLE_PROBLEM = {
 
 
 # What keeps a run from its work, and what the person does about it. HELPER
-# stands for the path of the helper, DATA for that of the data file.
+# stands for the path of the helper, DATA for that of the data file, INSTALL for
+# the command that runs the install script from any folder.
+INSTALL_SCRIPT = Path(__file__).with_name("install.py")
 ACCESS_PROBLEM = (
     "reminders_denied",
     (
         "Kein Zugriff auf Erinnerungen. Änderungen bleiben gespeichert und werden "
         "nachgetragen, sobald der Zugriff da ist. Wurde er abgelehnt, erlaube ihn "
         "unter Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen. Wurde "
-        "noch nie gefragt, führe im Terminal diesen Befehl aus und bestätige die "
-        """Nachfrage: echo '{"op":"request_access"}' | HELPER"""
+        "noch nie gefragt, führe im Terminal die Installation noch einmal aus und "
+        "bestätige die Nachfrage: INSTALL"
     ),
 )
 BRIDGE_PROBLEMS = {
@@ -290,8 +293,8 @@ BRIDGE_PROBLEMS = {
         "reminders_no_helper",
         (
             "Das Hilfsprogramm für Erinnerungen lässt sich nicht starten: HELPER. "
-            "Baue es wie in docs/agents/environment.md beschrieben und starte den "
-            "Server neu, mit --helper und dem Pfad zum gebauten Programm."
+            "Führe im Terminal die Installation noch einmal aus; sie baut es neu: "
+            "INSTALL"
         ),
     ),
 }
@@ -334,7 +337,8 @@ def _problem(
 ) -> dict:
     code, text = template
     named = "<Pfad zum Hilfsprogramm>" if helper is None else shlex.quote(str(helper))
-    text = text.replace("HELPER", named)
+    install = shlex.join([sys.executable, str(INSTALL_SCRIPT)])
+    text = text.replace("INSTALL", install).replace("HELPER", named)
     if data is not None:
         text = text.replace("DATA", str(data))
     return {"code": code, "text": text}
