@@ -73,7 +73,7 @@ test-e2e:
 # the history, then every file of the tree that git does not ignore
 scan-secrets:
 	gitleaks git --redact --no-banner .
-	@git ls-files --cached --others --exclude-standard | { red=0; while IFS= read -r f; do test -f "$$f" || continue; gitleaks dir --redact --no-banner --log-level warn "$$f" || red=1; done; exit $$red; }
+	@git -c core.quotePath=false ls-files --cached --others --exclude-standard | { red=0; while IFS= read -r f; do test -f "$$f" || continue; gitleaks dir --redact --no-banner --log-level warn "$$f" || red=1; done; exit $$red; }
 
 scan-deps:
 	osv-scanner scan source --lockfile uv.lock --lockfile package-lock.json
