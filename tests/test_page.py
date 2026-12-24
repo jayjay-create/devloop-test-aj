@@ -559,11 +559,15 @@ def test_the_buttons_of_a_row_stand_apart_and_wrap_together(
     page.goto(program.start())
     buttons = page.get_by_role("listitem").get_by_role("button")
     expect(buttons).to_have_count(3)
+    page.set_viewport_size({"width": 1000, "height": 600})
+    one_line = [box["height"] for b in buttons.all() if (box := b.bounding_box())]
 
     # every width at which the row can break between two of its parts
     for width in range(250, 700, 10):
         page.set_viewport_size({"width": width, "height": 600})
         boxes = [button.bounding_box() for button in buttons.all()]
+        # no label breaks inside its word
+        assert [box["height"] for box in boxes if box] == one_line, width
         assert len({box["y"] for box in boxes if box}) == 1, width
         for left, right in itertools.pairwise(boxes):
             assert left and right

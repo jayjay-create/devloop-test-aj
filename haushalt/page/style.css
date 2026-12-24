@@ -25,6 +25,11 @@ li span {
   gap: 0.5rem;
 }
 
+/* a label never breaks inside its word, whatever the row's text does */
+.actions button {
+  white-space: nowrap;
+}
+
 #entries li {
   overflow-wrap: anywhere;
   white-space: pre-line;
