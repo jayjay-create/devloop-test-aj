@@ -1,9 +1,20 @@
-"""What the wall shows for the entries on a given day. No I/O."""
+"""What the wall shows and what the reminders should be. No I/O."""
 
-from collections.abc import Iterator
-from datetime import date
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
 from haushalt.dates import deadline, shift, term_ends
+from haushalt.ownlist import (
+    Complete,
+    Content,
+    Create,
+    Delete,
+    Listing,
+    Op,
+    Seen,
+    Update,
+)
 
 CONTRACT = "cancellation"
 DEFAULT_LEAD_DAYS = {"maintenance": 7, "inspection": 28, CONTRACT: 42}
@@ -16,6 +27,12 @@ MISSED = "Frist verpasst"
 UNITS = ("days", "weeks", "months", "years")
 MODES = ("after_completion", "fixed")
 SOON_DAYS = 14
+# how long before its first reminder day a reminder is created
+CREATE_AHEAD_DAYS = 14
+ALARM = time(9, 0)
+# open: should exist and nag; complete: ticked here, still to be ticked in
+# Reminders; settled: ticked, kept to remove it with its entry; remove: to go
+STATES = ("open", "complete", "settled", "remove")
 TILES = 4
 BUSY_FROM = 3
 MONTH_NAMES = (
@@ -52,6 +69,22 @@ def countdown(due: date, today: date) -> str:
     if abs(days) == 1:
         return "morgen" if days > 0 else "gestern"
     return f"in {days} Tagen" if days > 0 else f"vor {-days} Tagen"
+
+
+def reminder_day(due: date, lead_days: int, today: date) -> date:
+    """The next day to remind of `due`, today included.
+
+    From `lead_days` before it every 7 days while more than 7 days remain, then
+    daily from 7 days before, without end; daily at once with a shorter lead.
+    """
+    first = due - timedelta(days=lead_days)
+    daily_from = max(first, due - timedelta(days=7))
+    if today >= daily_from:
+        return today
+    day = first
+    while day < today:
+        day += timedelta(days=7)
+    return min(day, daily_from)
 
 
 def occurrence_key(entry: dict) -> str:
@@ -265,3 +298,174 @@ def wall(entries: dict, today: date) -> dict:
         "beyond": beyond,
         "undated": undated,
     }
+
+
+def retire(record: dict, state: str) -> None:
+    """Take a reminder out of `open`: no date of its occurrence stays with it."""
+    record.update(state=state, key=None, title=None, note=None, missing_since=None)
+
+
+@dataclass(frozen=True)
+class Warning:
+    """A reminder the tool leaves alone, and why."""
+
+    code: str  # "reminder_duplicate" or "reminder_unknown"
+    title: str
+
+
+def reminder_title(entry: dict, due: date, missed: bool) -> str:
+    title, when = entry["title"], date_text(due)
+    if missed:
+        return f"{title}: {MISSED} am {when}"
+    if entry["kind"] == CONTRACT:
+        return f"{title} kündigen bis {when}"
+    return f"{title} (fällig {when})"
+
+
+def _due(day: date, written: str | None, now: datetime) -> str:
+    """The due date and alarm for the reminder day `day`.
+
+    A reminder already due that day keeps its time: an alarm that has passed
+    must not move ahead with every run.
+    """
+    if written and written.startswith(f"{day.isoformat()}T"):
+        return written
+    at = datetime.combine(day, ALARM)
+    if at <= now:
+        last = datetime.combine(day, time(23, 59))
+        at = min(now + timedelta(minutes=2), last)
+    return at.isoformat(timespec="minutes")
+
+
+def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
+    """Give a reminder whose occurrence is gone to another of its entry.
+
+    Moving it keeps what the user typed into it, which removing would lose.
+    One ticked in Reminders stays with what it was ticked for.
+    """
+    taken = {
+        (record["entry"], record["key"])
+        for record in records.values()
+        if record["state"] == "open"
+    }
+    free: dict[str, list[str]] = {}
+    for entry_id, key in opens:
+        if (entry_id, key) not in taken:
+            free.setdefault(entry_id, []).append(key)
+    for rid, record in records.items():
+        if record["state"] != "open" or (record["entry"], record["key"]) in opens:
+            continue
+        if rid in seen and seen[rid].completed:
+            retire(record, "settled")
+        elif keys := free.get(record["entry"]):
+            record["key"] = keys.pop(0)
+        else:
+            retire(record, "remove")
+
+
+def reminders(
+    data: dict, listing: Listing, now: datetime, new_rid: Callable[[], str]
+) -> tuple[list[Op], list[Warning]]:
+    """Bring the ledger in `data` up to date and say what to do in Reminders.
+
+    `listing` is what the tool's list holds of the reminders in the ledger.
+    """
+    today = now.date()
+    entries, records = data["entries"], data["reminders"]
+    opens = {
+        (entry_id, key): (due, missed)
+        for entry_id, entry in entries.items()
+        for key, due, missed in occurrences(entry, today)
+    }
+    found: dict[str, list[Seen]] = {}
+    for item in listing.seen:
+        found.setdefault(item.rid, []).append(item)
+    # the item of each reminder that is known to be its own
+    seen = {
+        rid: item
+        for rid, items in found.items()
+        for item in items
+        if item.item_id is not None and rid not in listing.duplicates
+    }
+    _rekey(records, opens, seen)
+    ops: list[Op] = []
+    warnings: list[Warning] = []
+    for rid, record in list(records.items()):
+        if record["state"] == "settled":
+            continue
+        if rid in listing.duplicates:
+            warnings.append(Warning("reminder_duplicate", found[rid][0].title))
+            continue
+        own = seen.get(rid)
+        if own is None and rid in found:
+            warnings.append(Warning("reminder_unknown", found[rid][0].title))
+            continue
+        if own is not None:
+            record["item_id"] = own.item_id
+        match record["state"]:
+            case "remove" if own is None:
+                del records[rid]
+            case "remove":
+                ops.append(Delete(rid))
+            case "complete" if own is None or own.completed:
+                retire(record, "settled")
+            case "complete":
+                ops.append(Complete(rid))
+            case "open":
+                op = _open(rid, record, own, entries, opens, now)
+                if op is not None:
+                    ops.append(op)
+    known = {(r["entry"], r["key"]) for r in records.values() if r["state"] == "open"}
+    for (entry_id, key), (due, missed) in opens.items():
+        entry = entries[entry_id]
+        ahead = timedelta(days=entry["lead_days"] + CREATE_AHEAD_DAYS)
+        if (entry_id, key) in known or (due - today) > ahead:
+            continue
+        rid = new_rid()
+        records[rid] = {
+            "entry": entry_id,
+            "key": key,
+            "state": "open",
+            "item_id": None,
+            "title": None,
+            "note": None,
+            "missing_since": None,
+        }
+        op = _open(rid, records[rid], None, entries, opens, now)
+        assert op is not None
+        ops.append(op)
+    return ops, warnings
+
+
+def _open(
+    rid: str,
+    record: dict,
+    item: Seen | None,
+    entries: dict,
+    opens: dict,
+    now: datetime,
+) -> Op | None:
+    """What an open reminder needs, `item` being what Reminders holds of it."""
+    entry = entries[record["entry"]]
+    due, missed = opens[record["entry"], record["key"]]
+    day = reminder_day(due, entry["lead_days"], now.date())
+    if item is None:
+        # Deleted or moved by the user, unless it was never written. Missing
+        # once can be the sync, so it has to be missing in a second run.
+        if record["item_id"] is not None and record["missing_since"] is None:
+            record["missing_since"] = now.date().isoformat()
+            return None
+        content = Content(
+            reminder_title(entry, due, missed), entry["note"], _due(day, None, now)
+        )
+        return Create(rid, content)
+    record["missing_since"] = None
+    # Ticked in Reminders: it stays as it is.
+    if item.completed:
+        return None
+    at = _due(day, item.due, now)
+    content = Content(reminder_title(entry, due, missed), entry["note"], at)
+    written = (record["title"], record["note"], item.due)
+    if written == (content.title, content.note, content.due):
+        return None
+    return Update(rid, content)

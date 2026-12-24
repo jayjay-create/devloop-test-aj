@@ -1,8 +1,8 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
-from haushalt.plan import open_terms, roll, watch_start
+from haushalt.plan import open_terms, reminder_day, roll, watch_start
 
 TODAY = date(2026, 12, 24)
 
@@ -100,3 +100,48 @@ def test_rolling_keeps_the_missed_terms_and_does_not_bring_back_a_removed_one():
     assert rolled["missed_ends"] == ["2027-12-31", "2028-12-31"]
     ticked = rolled | {"missed_ends": ["2028-12-31"]}
     assert roll(ticked, date(2028, 10, 2))["missed_ends"] == ["2028-12-31"]
+
+
+def days_from(due: date, lead_days: int, first: date, count: int) -> list:
+    """The next reminder day, asked on each of `count` days from `first` on."""
+    asked = [first + timedelta(days=offset) for offset in range(count)]
+    return sorted({reminder_day(due, lead_days, today) for today in asked})
+
+
+def test_reminder_days_are_weekly_then_daily_from_a_week_before_without_end():
+    due = date(2027, 3, 31)
+
+    days = days_from(due, 28, date(2027, 2, 1), 62)
+
+    weekly = [date(2027, 3, 3), date(2027, 3, 10), date(2027, 3, 17)]
+    daily = [date(2027, 3, 24) + timedelta(days=offset) for offset in range(11)]
+    assert days == weekly + daily
+
+
+def test_weekly_reminders_stop_where_a_week_or_less_remains():
+    due = date(2027, 3, 31)
+
+    days = days_from(due, 16, date(2027, 3, 1), 23)
+
+    assert days == [date(2027, 3, 15), date(2027, 3, 22), date(2027, 3, 24)]
+
+
+def test_with_a_lead_under_a_week_reminding_is_daily_from_the_lead_on():
+    due = date(2027, 3, 31)
+
+    days = days_from(due, 3, date(2027, 3, 1), 33)
+
+    assert days == [date(2027, 3, 28) + timedelta(days=offset) for offset in range(6)]
+
+
+@pytest.mark.parametrize(
+    ("today", "expected"),
+    [
+        (date(2027, 1, 1), date(2027, 3, 3)),
+        (date(2027, 3, 3), date(2027, 3, 3)),
+        (date(2027, 3, 4), date(2027, 3, 10)),
+        (date(2027, 6, 1), date(2027, 6, 1)),
+    ],
+)
+def test_the_next_reminder_day_is_today_or_the_first_one_ahead(today, expected):
+    assert reminder_day(date(2027, 3, 31), 28, today) == expected

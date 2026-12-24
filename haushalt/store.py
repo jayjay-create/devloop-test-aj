@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from haushalt.dates import deadline
-from haushalt.plan import CONTRACT, KIND_TEXTS, MODES, UNITS
+from haushalt.plan import CONTRACT, KIND_TEXTS, MODES, STATES, UNITS
 
 
 class Unreadable(Exception):
@@ -53,6 +53,18 @@ def _check_contract(entry: dict) -> None:
         deadline(date.fromisoformat(text), notice)
 
 
+def _check_ledger(data: dict) -> None:
+    """The list and the reminders, as a run wrote them."""
+    texts = [data["list"].get("id"), data["list"].get("title")]
+    for record in data["reminders"].values():
+        if record["state"] not in STATES:
+            raise ValueError("unknown state of a reminder")
+        fields = ("entry", "key", "item_id", "title", "note", "missing_since")
+        texts += [record[field] for field in fields]
+    if not all(text is None or isinstance(text, str) for text in texts):
+        raise TypeError("the ledger holds text or nothing")
+
+
 def _check(data: object) -> dict:
     """Raise unless `data` has the form this version wrote."""
     if not isinstance(data, dict) or data.get("schema") != 1:
@@ -69,13 +81,17 @@ def _check(data: object) -> dict:
         number = entry.get("round", 0)
         if type(number) is not int or number < 0:
             raise ValueError("unknown number of the occurrence")
+    _check_ledger(data)
     return data
+
+
+LIST_TITLE = "Haushalt (Tool)"
 
 
 def _empty() -> dict:
     return {
         "schema": 1,
-        "list": {"id": None, "title": "Haushalt (Tool)"},
+        "list": {"id": None, "title": LIST_TITLE},
         "entries": {},
         "reminders": {},
     }

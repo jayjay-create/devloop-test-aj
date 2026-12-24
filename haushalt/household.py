@@ -1,18 +1,41 @@
 """The entries of one household, as the page sees them."""
 
+import copy
+import logging
 import secrets
 import threading
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
 from haushalt import plan
 from haushalt.dates import in_base_units, next_in_rhythm, shift
-from haushalt.store import Store, Unreadable
+from haushalt.ownlist import (
+    BridgeError,
+    Complete,
+    Create,
+    Delete,
+    Op,
+    OwnList,
+    Record,
+    Result,
+    Update,
+)
+from haushalt.store import LIST_TITLE, Store, Unreadable
 
 
 class Clock(Protocol):
     def today(self) -> date: ...
+
+    def now(self) -> datetime: ...
+
+
+class SystemClock:
+    def today(self) -> date:
+        return date.today()
+
+    def now(self) -> datetime:
+        return datetime.now()
 
 
 class Invalid(Exception):
@@ -239,11 +262,158 @@ UNREADABLE_PROBLEM = {
 }
 
 
+ACCESS_PROBLEM = {
+    "code": "reminders_denied",
+    "text": "Kein Zugriff auf Erinnerungen. Änderungen bleiben gespeichert und "
+    "werden nachgetragen, sobald der Zugriff da ist.",
+}
+FAILED_PROBLEM = {
+    "code": "reminders_failed",
+    "text": "Der Abgleich mit Erinnerungen ist fehlgeschlagen. Änderungen "
+    "bleiben gespeichert und werden nachgetragen.",
+}
+WARNING_TEXTS = {
+    "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
+    "beiden wird geändert.",
+    "reminder_unknown": "Die Erinnerung „{}“ wird nicht mehr als eigene erkannt. "
+    "Sie bleibt unverändert.",
+}
+
+
+def _bridge_problem(code: str) -> dict:
+    return ACCESS_PROBLEM if code == "no_access" else FAILED_PROBLEM
+
+
+def _warning(code: str, title: str) -> dict:
+    return {"code": code, "text": WARNING_TEXTS[code].format(title)}
+
+
+# what apply answers for an item it may not touch
+REFUSED_OUTCOMES = {
+    "duplicate": "reminder_duplicate",
+    "foreign": "reminder_unknown",
+    "not_owned": "reminder_unknown",
+}
+
+
+def _records(ledger: dict) -> dict[str, Record]:
+    return {
+        rid: Record(record["item_id"], record["title"], record["note"])
+        for rid, record in ledger.items()
+    }
+
+
+def _retire_of(data: dict, entry_id: str, state: str, key: str | None = None) -> None:
+    """Retire the reminders of an entry: all of them, or the open ones of `key`.
+
+    Without a key, "complete" takes every open one, and "remove" every one.
+    """
+    for record in data["reminders"].values():
+        if record["entry"] != entry_id:
+            continue
+        if state != "remove" and record["state"] != "open":
+            continue
+        if key is None or record["key"] == key:
+            plan.retire(record, state)
+
+
+def _take_over(ledger: dict, op: Op, result: Result, title: str) -> dict | None:
+    """Put the result of one op into the ledger; the problem, if it is one.
+
+    A write of the page may have retired the record while Reminders was
+    written: the item id is recorded even so, the text and the state are not.
+    """
+    record = ledger.get(result.rid)
+    if record is None:
+        return None
+    if result.outcome == "missing":
+        if isinstance(op, Create | Update):
+            return None  # gone since it was read: the next run sees that
+    elif result.outcome in REFUSED_OUTCOMES:
+        return _warning(REFUSED_OUTCOMES[result.outcome], title)
+    elif result.outcome != "done":
+        return _bridge_problem(result.outcome)
+    match op:
+        case Create(content=content) | Update(content=content):
+            record["item_id"] = result.item_id
+            if record["state"] == "open":
+                record.update(
+                    title=content.title, note=content.note, missing_since=None
+                )
+        case Complete() if record["state"] == "complete":
+            plan.retire(record, "settled")
+        case Delete() if record["state"] == "remove":
+            del ledger[result.rid]
+    return None
+
+
 class Household:
-    def __init__(self, data: Path, clock: Clock) -> None:
+    def __init__(
+        self, data: Path, clock: Clock, reminders: OwnList | None = None
+    ) -> None:
         self._store = Store(data)
         self._clock = clock
+        self._reminders = reminders
         self._lock = threading.Lock()
+        self._running = threading.Lock()
+        # what the last run could not do; kept in memory only
+        self._problems: list[dict] = []
+        # set by every write of the page: a run is wanted
+        self.wake = threading.Event()
+
+    def run(self) -> None:
+        """Bring the tool's list in Reminders up to date. Never raises."""
+        if self._reminders is None:
+            return
+        with self._running:
+            try:
+                self._problems = self._sync(self._reminders)
+            except BridgeError as error:
+                self._problems = [_bridge_problem(error.code)]
+            except Unreadable:
+                self._problems = []  # the wall says it
+            except Exception:
+                logging.getLogger(__name__).exception("the run failed")
+                self._problems = [FAILED_PROBLEM]
+
+    def _sync(self, reminders: OwnList) -> list[dict]:
+        """One run. Reminders is called outside the lock the page writes under."""
+        with self._lock:
+            stored = self._store.load()["list"]
+        title = stored.get("title") or LIST_TITLE
+        list_id = reminders.ensure(stored.get("id"), title)
+        with self._lock:
+            data = self._store.load()
+            if data["list"].get("id") != list_id:
+                data["list"]["id"] = list_id
+                self._store.save(data)
+            ledger = _records(data["reminders"])
+        listing = reminders.fetch(list_id, ledger)
+        with self._lock:
+            data = self._store.load()
+            before = copy.deepcopy(data)
+            ops, warnings = plan.reminders(
+                data, listing, self._clock.now(), lambda: f"r_{secrets.token_hex(8)}"
+            )
+            # Saved before it is applied: after a crash a reminder is found by
+            # its marker or created under the same id, never twice.
+            if data != before:
+                self._store.save(data)
+            ledger = _records(data["reminders"])
+        results = reminders.apply(list_id, ledger, ops)
+        problems = [_warning(w.code, w.title) for w in warnings]
+        titles = {item.rid: item.title for item in listing.seen}
+        with self._lock:
+            data = self._store.load()
+            before = copy.deepcopy(data)
+            for op, result in zip(ops, results, strict=True):
+                title = titles.get(result.rid, "")
+                problem = _take_over(data["reminders"], op, result, title)
+                if problem is not None and problem not in problems:
+                    problems.append(problem)
+            if data != before:
+                self._store.save(data)
+        return problems
 
     def add(self, draft: dict) -> dict:
         entry = _entry_from(draft)
@@ -256,7 +426,7 @@ class Household:
                 entry_id = f"e_{secrets.token_hex(4)}"
             data["entries"][entry_id] = entry
             self._store.save(data)
-        return self.wall()
+        return self._written()
 
     def change(self, entry_id: str, draft: dict) -> dict:
         """Store what the form holds for an entry.
@@ -284,14 +454,15 @@ class Household:
                 changed = _changed_repeat(old, entry, draft.get("seen_due"))
             data["entries"][entry_id] = changed
             self._store.save(data)
-        return self.wall()
+        return self._written()
 
     def delete(self, entry_id: str) -> dict:
         with self._lock:
             data = self._store.load()
             if data["entries"].pop(entry_id, None) is not None:
+                _retire_of(data, entry_id, "remove")
                 self._store.save(data)
-        return self.wall()
+        return self._written()
 
     def cancel(self, entry_id: str) -> dict:
         """Mark a contract as cancelled ("Gekündigt"): it ends."""
@@ -304,8 +475,9 @@ class Household:
                 raise Invalid("ref", "Nur ein Vertrag lässt sich kündigen.")
             if entry["ended"] is None:
                 entry["ended"] = self._clock.today().isoformat()
+                _retire_of(data, entry_id, "complete")
                 self._store.save(data)
-        return self.wall()
+        return self._written()
 
     def tick(self, ref: dict) -> dict:
         entry_id, key = _ref_from(ref)
@@ -317,22 +489,31 @@ class Household:
                 decided = _decide_term(entry, key, self._clock.today())
                 if decided is not None:
                     data["entries"][entry_id] = decided
+                    _retire_of(data, entry_id, "complete", key)
                     self._store.save(data)
             elif entry is not None and plan.occurrence_key(entry) == key:
                 _tick_off(entry, self._clock.today())
+                _retire_of(data, entry_id, "complete", key)
                 self._store.save(data)
+        return self._written()
+
+    def _written(self) -> dict:
+        """What a write of the page answers: the wall, with a run wanted."""
+        self.wake.set()
         return self.wall()
 
     def wall(self) -> dict:
-        problems = []
         try:
             entries = self._store.load()["entries"]
+            unreadable = False
+            problems = [dict(problem) for problem in self._problems]
         except Unreadable:
             entries = {}
-            problems.append(dict(UNREADABLE_PROBLEM))
+            unreadable = True
+            problems = [dict(UNREADABLE_PROBLEM)]
         return {
             # Unreadable is not empty: the page must not invite a first entry.
-            "empty": not entries and not problems,
+            "empty": not entries and not unreadable,
             "problems": problems,
             "last_run": None,
             **plan.wall(entries, self._clock.today()),

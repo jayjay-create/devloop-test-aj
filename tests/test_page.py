@@ -6,12 +6,18 @@ import re
 import selectors
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import FloatRect, Locator, Page, Route, expect
+
+from haushalt.bridge import FakeBridge
+from haushalt.household import Household, SystemClock
+from haushalt.ownlist import OwnList
+from haushalt.web import create_server
 
 ROOT = Path(__file__).parent.parent
 
@@ -21,9 +27,10 @@ class Program:
         self.data_file = data_file
         self.process: subprocess.Popen | None = None
 
-    def start(self) -> str:
+    def start(self, *options: str) -> str:
+        command = [sys.executable, "-m", "haushalt", "--data", str(self.data_file)]
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "haushalt", "--data", self.data_file, "--port", "0"],
+            [*command, "--port", "0", *options],
             cwd=ROOT,
             stdout=subprocess.PIPE,
             text=True,
@@ -1662,3 +1669,77 @@ def test_the_today_line_is_seen_through_every_lane_of_the_month(
             assert box["height"] == 28, text
             assert box["y"] - top >= 5, text
             assert bottom - (box["y"] + box["height"]) >= 5, text
+
+
+@pytest.fixture
+def without_access(data_file):
+    """The real server, with a stand-in that grants no access to Reminders."""
+    bridge = FakeBridge()
+    bridge.access = False
+    household = Household(data_file, SystemClock(), OwnList(bridge))
+    household.add(
+        {
+            "kind": "maintenance",
+            "title": "Filter",
+            "first_due": date.today().isoformat(),
+            "every": [6, "months"],
+            "mode": "after_completion",
+        }
+    )
+    household.run()
+    server = create_server(household, port=0)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    yield household, f"http://127.0.0.1:{server.server_address[1]}/"
+    server.shutdown()
+    server.server_close()
+
+
+def test_missing_access_is_said_and_hides_neither_planner_nor_list(
+    page: Page, without_access
+):
+    _, address = without_access
+
+    page.goto(address)
+
+    expect(page.locator("#problems")).to_be_visible()
+    expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
+    expect(page.locator("#board")).to_be_visible()
+    expect(page.get_by_role("button", name="Neuer Eintrag")).to_be_visible()
+    open_entry(page, "Filter")
+
+
+def test_an_entry_gone_is_said_beside_missing_access(page: Page, without_access):
+    household, address = without_access
+    page.goto(address)
+    [item] = household.wall()["tiles"]
+    household.delete(item["ref"]["entry"])
+
+    entry(page, "Filter").first.click()
+
+    expect(page.locator("#problems")).to_contain_text("Den Eintrag gibt es nicht mehr.")
+    expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
+
+
+HELPER_WITHOUT_ACCESS = """
+import json, sys
+json.load(sys.stdin)
+print(json.dumps({"ok": False, "error": "no_access"}))
+"""
+
+
+def test_started_with_a_helper_the_server_runs_it_and_says_what_it_answers(
+    page: Page, program, tmp_path
+):
+    # a stand-in program: the real helper would reach the person's Reminders
+    helper = tmp_path / "helper"
+    helper.write_text(f"#!{sys.executable}\n{HELPER_WITHOUT_ACCESS}", encoding="utf-8")
+    helper.chmod(0o755)
+    address = program.start("--helper", str(helper))
+
+    for _ in range(50):
+        page.goto(address)
+        if page.locator("#problems").is_visible():
+            break
+        page.wait_for_timeout(100)
+
+    expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
