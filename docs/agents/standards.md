@@ -46,3 +46,13 @@ The rules of this project beyond what a tool enforces.
   has a test that goes red without it.
 - A read that fails is not answered as if the thing did not exist.
 - While a pointer button is down, the page draws nothing on its own.
+- A backup copy that holds entries is never replaced by data that began from a
+  missing or unreadable data file.
+- A test of what a run of the server must not do builds the household with
+  reminders, as the server started at login has them.
+- A guard test that exempts a file holds that file to what it may do by its
+  syntax tree or at run time, not by matching spellings.
+- A start is reported as done only once it was read that the started program
+  runs.
+- Two messages on the page never share a line, and a command the person is to
+  type stands on its own.
