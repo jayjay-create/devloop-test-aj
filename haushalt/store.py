@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import secrets
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -111,6 +112,8 @@ def _check(data: object) -> dict:
         if type(number) is not int or number < 0:
             raise ValueError("unknown number of the occurrence")
     _check_ledger(data)
+    if not isinstance(data.get("origin", ""), str):
+        raise TypeError("the origin is text")
     return data
 
 
@@ -120,10 +123,41 @@ LIST_TITLE = "Haushalt (Tool)"
 def _empty() -> dict:
     return {
         "schema": 1,
+        # tells a document that began anew from the one a copy was made of
+        "origin": secrets.token_hex(8),
         "list": {"id": None, "title": LIST_TITLE},
         "entries": {},
         "reminders": {},
     }
+
+
+def copy_path(icloud: Path, data: Path) -> Path:
+    """Where the copy of the data file lies in iCloud Drive."""
+    return icloud / "Haushalt" / data.name
+
+
+def _may_replace(copy: Path, content: bytes | None) -> bool:
+    """Whether `content`, the data file or None where there is none, may go there.
+
+    A copy that holds entries, or cannot be understood, gives way only to the
+    document it was made of. A copy that cannot be read raises.
+    """
+    try:
+        there = copy.read_bytes()
+    except FileNotFoundError:
+        return True
+    try:
+        document = json.loads(there)
+        entries = document["entries"]
+        if not isinstance(entries, dict):
+            return False
+        if not entries:
+            return True
+        return content is not None and (
+            json.loads(content).get("origin") == document.get("origin")
+        )
+    except ValueError, KeyError, TypeError, AttributeError, RecursionError:
+        return False
 
 
 def replace_file(target: Path, content: bytes) -> None:
@@ -146,6 +180,8 @@ class Store:
         # the root of iCloud Drive; without one there is no copy
         self._icloud = icloud
         self.copy_failed = False
+        # the copy was not made of this data, so it is left as it is
+        self.copy_held = False
 
     def load(self) -> dict:
         try:
@@ -170,21 +206,27 @@ class Store:
     def copy(self) -> None:
         """Copy the data file to the folder `Haushalt` in iCloud Drive.
 
-        Never raises: the data is saved, whatever becomes of the copy.
+        Never raises: the data is saved, whatever becomes of the copy. Without a
+        data file nothing is copied, and a copy that is held is noticed.
         """
         if self._icloud is None:
             return
+        target = copy_path(self._icloud, self._path)
         try:
-            held = self._path.read_bytes()
-            folder = self._icloud / "Haushalt"
-            # without parents: a missing iCloud Drive is not created
-            folder.mkdir(exist_ok=True)
-            replace_file(folder / self._path.name, held)
+            try:
+                content = self._path.read_bytes()
+            except FileNotFoundError:
+                content = None
+            held = not _may_replace(target, content)
+            if content is not None and not held:
+                # without parents: a missing iCloud Drive is not created
+                target.parent.mkdir(exist_ok=True)
+                replace_file(target, content)
         except OSError:
             logging.getLogger(__name__).exception("the copy failed")
-            self.copy_failed = True
+            self.copy_failed, self.copy_held = True, False
         else:
-            self.copy_failed = False
+            self.copy_failed, self.copy_held = False, held
 
     def probe(self, data: dict) -> None:
         """Raise where `save` would fail; the data file is not touched."""

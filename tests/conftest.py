@@ -15,6 +15,12 @@ class FixedClock:
         return datetime.combine(self.day, self.time)
 
 
+@pytest.fixture(autouse=True)
+def own_home(tmp_path_factory, monkeypatch):
+    """No test, and no program one starts, sees the person's data or drive."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
 @pytest.fixture
 def clock() -> FixedClock:
     return FixedClock(date(2026, 12, 24))

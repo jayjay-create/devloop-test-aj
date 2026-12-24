@@ -323,6 +323,17 @@ COPY_PROBLEM = (
         "Kopie wird dann nachgeholt."
     ),
 )
+COPY_HELD_PROBLEM = (
+    "copy_held",
+    (
+        "In iCloud Drive liegt im Ordner Haushalt eine Datei data.json, die nicht "
+        "aus den Daten auf diesem Mac stammt. Sie bleibt unverändert, und solange "
+        "wird nichts kopiert. Sollen ihre Einträge zurück, hole sie, bevor du hier "
+        "etwas anlegst: Die README beschreibt das unter „Getting your entries back "
+        "from the copy“. Sollen die Daten auf diesem Mac gelten, benenne die Datei "
+        "in iCloud Drive um; spätestens nach fünf Minuten wird wieder kopiert."
+    ),
+)
 WARNING_TEXTS = {
     "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
     "beiden wird geändert. Lösche die Kopie in Erinnerungen.",
@@ -482,7 +493,7 @@ class Household:
 
         A copy that failed is tried again first.
         """
-        if self._store.copy_failed:
+        if self._store.copy_failed or self._store.copy_held:
             self.copy()
         if self._reminders is None:
             return
@@ -508,8 +519,7 @@ class Household:
                 self._store.load()
             except Unreadable:
                 return
-            if self._data.exists():
-                self._store.copy()
+            self._store.copy()
 
     def _bridge_problem(self, error: BridgeError) -> dict:
         """Log what Reminders answered, and say what it means on the page."""
@@ -650,6 +660,8 @@ class Household:
             problems = [dict(problem) for problem in self._problems]
             if self._store.copy_failed:
                 problems.append(_problem(COPY_PROBLEM))
+            if self._store.copy_held:
+                problems.append(_problem(COPY_HELD_PROBLEM))
         except Unreadable:
             entries = {}
             unreadable = True
