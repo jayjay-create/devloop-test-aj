@@ -307,7 +307,7 @@ def retire(record: dict, state: str) -> None:
 
 
 @dataclass(frozen=True)
-class Warning:
+class LeftAlone:
     """A reminder the tool leaves alone, and why."""
 
     code: str  # "reminder_duplicate" or "reminder_unknown"
@@ -366,7 +366,7 @@ def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
 
 def reminders(
     data: dict, listing: Listing, now: datetime, new_rid: Callable[[], str]
-) -> tuple[list[Op], list[Warning]]:
+) -> tuple[list[Op], list[LeftAlone]]:
     """Bring the ledger in `data` up to date and say what to do in Reminders.
 
     `listing` is what the tool's list holds of the reminders in the ledger.
@@ -383,23 +383,22 @@ def reminders(
         found.setdefault(item.rid, []).append(item)
     # the item of each reminder that is known to be its own
     seen = {
-        rid: item
-        for rid, items in found.items()
-        for item in items
-        if item.item_id is not None and rid not in listing.duplicates
+        item.rid: item
+        for item in listing.seen
+        if item.item_id is not None and item.rid not in listing.duplicates
     }
     _rekey(records, opens, seen)
     ops: list[Op] = []
-    warnings: list[Warning] = []
+    warnings: list[LeftAlone] = []
     for rid, record in list(records.items()):
         if record["state"] == "settled":
             continue
         if rid in listing.duplicates:
-            warnings.append(Warning("reminder_duplicate", found[rid][0].title))
+            warnings.append(LeftAlone("reminder_duplicate", found[rid][0].title))
             continue
         own = seen.get(rid)
         if own is None and rid in found:
-            warnings.append(Warning("reminder_unknown", found[rid][0].title))
+            warnings.append(LeftAlone("reminder_unknown", found[rid][0].title))
             continue
         if own is not None:
             record["item_id"] = own.item_id

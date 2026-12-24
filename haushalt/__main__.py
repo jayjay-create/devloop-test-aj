@@ -42,8 +42,11 @@ def main() -> None:
         address = f"http://127.0.0.1:{server.server_address[1]}/"
         print(f"Haushalt läuft auf {address}", flush=True)
         if reminders is not None:
-            run = (household, threading.Event())
-            threading.Thread(target=daemon.keep_running, args=run, daemon=True).start()
+            threading.Thread(
+                target=daemon.keep_running,
+                args=(household, threading.Event()),
+                daemon=True,
+            ).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
