@@ -21,6 +21,9 @@ class EventKitBridge:
         if request.get("op") == "request_access":
             timeout = max(timeout, ACCESS_TIMEOUT)
         try:
+            # The program is the path the tool itself passes in, never request
+            # data, and there is no shell.
+            # nosemgrep: python.django.security.injection.command.subprocess-injection.subprocess-injection
             done = subprocess.run(
                 [self._helper],
                 input=json.dumps(request).encode(),
