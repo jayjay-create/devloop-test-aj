@@ -116,7 +116,7 @@ def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     return opens
 
 
-def _occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
+def occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
     """What is open of an entry: each as its key, its date and "was it missed"."""
     if entry["kind"] != CONTRACT:
         yield occurrence_key(entry), date.fromisoformat(entry["due"]), False
@@ -140,7 +140,7 @@ def wall(entries: dict, today: date) -> dict:
     opens = [
         (due, entry_id, key, missed)
         for entry_id, entry in entries.items()
-        for key, due, missed in _occurrences(entry, today)
+        for key, due, missed in occurrences(entry, today)
     ]
     for due, entry_id, key, missed in sorted(opens):
         entry = entries[entry_id]

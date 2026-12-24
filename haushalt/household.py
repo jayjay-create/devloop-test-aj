@@ -364,8 +364,8 @@ class Household:
         else:
             entry = _new_contract(entry, today)
         missed, upcoming = [], None
-        for end, was_missed in plan.open_terms(entry, today):
-            text = plan.date_text(deadline(end, entry["notice"]))
+        for _, last_day, was_missed in plan.occurrences(entry, today):
+            text = plan.date_text(last_day)
             if was_missed:
                 missed.append(text)
             elif upcoming is None:
