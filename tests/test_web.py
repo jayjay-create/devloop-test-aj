@@ -1,0 +1,193 @@
+import http.client
+import json
+import socketserver
+import threading
+
+import pytest
+from drafts import SMOKE_DETECTOR
+
+from haushalt.household import Household
+from haushalt.web import create_server
+
+
+@pytest.fixture
+def server(data_file, clock):
+    server = create_server(Household(data_file, clock), port=0)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def own_headers(server) -> dict:
+    host = f"127.0.0.1:{server.server_address[1]}"
+    return {
+        "Host": host,
+        "Origin": f"http://{host}",
+        "Content-Type": "application/json",
+        "X-Haushalt": "1",
+    }
+
+
+def call(server, method, path, headers, body=None):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+    payload = b"" if body is None else json.dumps(body).encode()
+    for name, value in headers.items():
+        connection.putheader(name, value)
+    if body is not None:
+        connection.putheader("Content-Length", str(len(payload)))
+    connection.endheaders(payload)
+    response = connection.getresponse()
+    content = response.read()
+    connection.close()
+    if response.headers.get_content_type() == "application/json":
+        content = json.loads(content)
+    return response.status, content
+
+
+def test_an_added_entry_is_in_the_wall_and_can_be_read_back(server):
+    status, wall = call(
+        server, "POST", "/api/entries", own_headers(server), SMOKE_DETECTOR
+    )
+    assert status == 200
+    assert wall["empty"] is False
+
+    status, seen = call(server, "GET", "/api/wall", own_headers(server))
+    assert (status, seen) == (200, wall)
+
+    [item] = [item for month in wall["months"] for item in month["items"]]
+    status, entry = call(
+        server, "GET", f"/api/entries/{item['ref']['entry']}", own_headers(server)
+    )
+    assert status == 200
+    assert entry["title"] == "Rauchmelder prüfen"
+
+
+def test_preview_answers_without_saving(server, data_file):
+    status, preview = call(
+        server, "POST", "/api/preview", own_headers(server), SMOKE_DETECTOR
+    )
+
+    assert (status, preview["next"]) == (200, "2027-07-12")
+    assert not data_file.exists()
+
+
+def test_an_invalid_draft_names_the_field(server):
+    status, answer = call(
+        server,
+        "POST",
+        "/api/entries",
+        own_headers(server),
+        SMOKE_DETECTOR | {"title": ""},
+    )
+
+    assert status == 400
+    assert answer == {"field": "title", "error": "Bitte einen Namen eingeben."}
+
+
+def test_a_write_to_an_unreadable_data_file_is_answered(server, data_file):
+    data_file.parent.mkdir()
+    data_file.write_text("{ half")
+
+    status, answer = call(
+        server, "POST", "/api/entries", own_headers(server), SMOKE_DETECTOR
+    )
+
+    assert status == 409
+    assert "nicht lesbar" in answer["error"]
+    assert data_file.read_text() == "{ half"
+
+
+@pytest.mark.parametrize(
+    ("header", "value"),
+    [
+        ("Content-Type", None),
+        ("Content-Type", "text/plain"),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("X-Haushalt", None),
+        ("Origin", None),
+        ("Origin", "http://evil.example"),
+        ("Origin", "null"),
+    ],
+)
+def test_a_write_from_elsewhere_is_refused_and_changes_nothing(
+    server, data_file, header, value
+):
+    headers = own_headers(server)
+    if value is None:
+        del headers[header]
+    else:
+        headers[header] = value
+
+    status, _ = call(server, "POST", "/api/entries", headers, SMOKE_DETECTOR)
+
+    assert status == 403
+    assert not data_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/"),
+        ("GET", "/api/wall"),
+        ("POST", "/api/entries"),
+        ("OPTIONS", "/api/entries"),
+    ],
+)
+@pytest.mark.parametrize("host", ["evil.example", "localhost:8737", None])
+def test_an_unexpected_host_is_refused(server, data_file, method, path, host):
+    headers = own_headers(server)
+    if host is None:
+        del headers["Host"]
+    else:
+        headers["Host"] = host
+        headers["Origin"] = f"http://{host}"
+
+    status, _ = call(
+        server, method, path, headers, SMOKE_DETECTOR if method == "POST" else None
+    )
+
+    assert status == 403
+    assert not data_file.exists()
+
+
+@pytest.mark.parametrize("payload", [b"{ half", b"\xff", b"[1]", b""])
+def test_a_body_that_is_no_draft_is_refused(server, data_file, payload):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    connection.request("POST", "/api/entries", payload, own_headers(server))
+
+    assert connection.getresponse().status == 400
+    assert not data_file.exists()
+
+
+def test_it_listens_on_the_loopback_address_only(monkeypatch, data_file, clock):
+    # No socket is bound, so that a wrong address never reaches the network.
+    asked = []
+    monkeypatch.setattr(
+        socketserver.TCPServer,
+        "server_bind",
+        lambda self: asked.append(self.server_address),
+    )
+    monkeypatch.setattr(socketserver.TCPServer, "server_activate", lambda self: None)
+
+    create_server(Household(data_file, clock), port=8737).server_close()
+
+    assert asked == [("127.0.0.1", 8737)]
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/entries/e_none", "/nothing", "/../household.py", "/%2e%2e/web.py"]
+)
+def test_an_unknown_path_is_not_found(server, path):
+    status, _ = call(server, "GET", path, own_headers(server))
+
+    assert status == 404
+
+
+def test_the_page_cannot_be_framed(server):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    connection.request("GET", "/", headers=own_headers(server))
+    policy = connection.getresponse().headers["Content-Security-Policy"]
+
+    assert "frame-ancestors 'none'" in policy

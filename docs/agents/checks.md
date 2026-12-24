@@ -8,15 +8,15 @@ all: check
 
 | Class | Per-file | Whole | Files | Duration | Blocking | Status |
 |---|---|---|---|---|---|---|
-| format | - | - | - | - | - | empty |
-| lint | - | - | - | - | - | empty |
-| types | - | - | - | - | - | empty |
-| unit | - | - | - | - | - | empty |
-| integration | - | - | - | - | - | empty |
-| end-to-end | - | - | - | - | - | empty |
-| secrets | - | - | - | - | - | empty |
-| dependencies | - | - | - | - | - | empty |
-| code-security | - | - | - | - | - | empty |
+| format | fmt-file | fmt | haushalt/**/*.py,tests/**/*.py,haushalt/page/*.js,haushalt/page/*.css | <1s | yes | filled |
+| lint | lint-file | lint | haushalt/**/*.py,tests/**/*.py,haushalt/page/*.js,haushalt/page/*.css | <1s | yes | filled |
+| types | - | types | haushalt/**/*.py,tests/**/*.py | 2s | yes | filled |
+| unit | test-file | test-unit | haushalt/**/*.py,tests/**/*.py | 1s | yes | filled |
+| integration | - | test-integration | haushalt/**/*.py,tests/**/*.py | 1s | yes | filled |
+| end-to-end | - | test-e2e | haushalt/**,tests/**/*.py | 3s | yes | filled |
+| secrets | - | scan-secrets | - | 1s | yes | filled |
+| dependencies | - | scan-deps | uv.lock,package-lock.json | 2s | no | filled |
+| code-security | - | scan-code | haushalt/** | 10s | no | filled |
 
 ## Running a single test
 
@@ -24,7 +24,10 @@ make test-one NAME=<test name>
 
 ## What these checks do not cover
 
-- No check class is decided yet.
+- The types of the page code (too small for a type checker).
+- `dependencies` and `code-security` ask an outside service and block nothing.
+- Vulnerabilities listed in `osv-scanner.toml`, in packages that only the tool
+  of `code-security` brings along.
 
 ## Services that must be running
 
