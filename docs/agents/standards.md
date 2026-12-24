@@ -37,3 +37,10 @@ The rules of this project beyond what a tool enforces.
   that makes the change in between.
 - A message about something that keeps the tool from doing its work says what the
   person does about it.
+- A redraw the person did not cause keeps the scroll position, replaces no control
+  that has not changed, and shows the current values in whatever is open without
+  touching typed text.
+- When what a stored record stands for changes, nothing saved for its former state
+  is read as evidence about the new one.
+- Each condition that keeps the tool from removing or forgetting an item it wrote
+  has a test that goes red without it.
