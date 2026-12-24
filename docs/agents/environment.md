@@ -13,6 +13,12 @@ The data file is `~/Library/Application Support/Haushalt/data.json`. To try
 something without touching it, start with `--data <file>`; `--port <number>`
 chooses another port.
 
+After every write, and at start, the data file is copied to the folder
+`Haushalt` in iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs`,
+which is never created). With `--data` nothing is copied unless `--icloud
+<folder>` names a folder that stands for the drive. A start **without** `--data`
+writes to the real drive.
+
 ## Tests
 
 The development tools come with `uv` into `.venv/` of the project:
@@ -54,16 +60,33 @@ so it never touches your data file or your helper:
 
     uv run python tests/fake_server.py --data <file> --port 0 --helper <file for the list>
 
-No install script builds the helper yet. By hand, from the project directory
-(these three commands have not been run by the run that wrote them):
+`haushalt/install.py` builds the helper to
+`~/Library/Application Support/Haushalt/reminders`, asks for access (macOS shows
+a prompt that a person has to confirm; the server itself never asks), writes the
+launchd agent `~/Library/LaunchAgents/de.haushalt-tool.server.plist` and puts
+`Haushalt.webloc` on the Desktop. It changes the machine it runs on, so it is
+run by the person, not by a check or an agent:
 
-    mkdir -p ~/"Library/Application Support/Haushalt" && swiftc -o ~/"Library/Application Support/Haushalt/reminders" helper/reminders.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker helper/Info.plist
-    echo '{"op":"request_access"}' | ~/"Library/Application Support/Haushalt/reminders"
-    python3 -m haushalt --helper ~/"Library/Application Support/Haushalt/reminders"
+    python3.14 haushalt/install.py
+    python3.14 haushalt/install.py --stop
+    python3.14 haushalt/install.py --uninstall
 
-The second one makes macOS ask for access, which a person has to confirm; the
-server itself never asks. With `--helper`, a data file named by `--data` writes
-to the real Reminders too, into a list of its own with the same name.
+The agent runs `python -m haushalt --helper <built helper>` from the project
+folder, with Homebrew's Python 3.14, and logs to `~/Library/Logs/Haushalt.log`.
+While it runs, port 8737 is taken: start a server by hand with `--port`. After a
+pull, run the script again.
+
+The script reports success only once the server it started answers
+`GET /api/instance` with the value it passed as `--instance`.
+
+`tests/test_install.py` runs the script with a temporary `HOME` and a `PATH`
+that holds stand-ins for `swiftc` and `launchctl` only. The stand-in for
+`launchctl` starts the server for real, on a free port given by the script's
+hidden `--port`; the test ends it by its process id. `tests/conftest.py` gives
+every test a temporary `HOME`, so that none reaches the real iCloud Drive.
+
+With `--helper`, a data file named by `--data` writes to the real Reminders too,
+into a list of its own with the same name.
 
 The helper has its own test, which the tests of the tool do not run:
 
@@ -77,7 +100,7 @@ removes a list, so delete them in Reminders afterwards.
 ## Installed outside the project
 
 - Chromium for the tests of the page: `uv run playwright install chromium`, lands in `~/Library/Caches/ms-playwright`
-- The built Reminders helper, where it was built as under "Apple Reminders": `~/Library/Application Support/Haushalt/reminders`
+- What `haushalt/install.py` puts on the machine, listed under "Apple Reminders"; `--uninstall` removes all of it but the data file, its copy and the log
 
 ## Language
 

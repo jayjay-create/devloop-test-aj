@@ -324,3 +324,16 @@ form textarea {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.problem p {
+  margin: 0.4rem 0;
+}
+
+/* to be copied as it is: it never breaks, and one click marks all of it */
+.problem .command {
+  display: block;
+  overflow-x: auto;
+  white-space: pre;
+  user-select: all;
+  margin-bottom: 0.4rem;
+}

@@ -4,6 +4,7 @@ import copy
 import logging
 import secrets
 import shlex
+import sys
 import threading
 from datetime import date, datetime
 from pathlib import Path
@@ -266,15 +267,17 @@ UNREADABLE_PROBLEM = {
 
 
 # What keeps a run from its work, and what the person does about it. HELPER
-# stands for the path of the helper, DATA for that of the data file.
+# stands for the path of the helper, DATA for that of the data file. A command to
+# type is never part of the sentence; the page sets it apart.
+INSTALL_SCRIPT = Path(__file__).with_name("install.py")
 ACCESS_PROBLEM = (
     "reminders_denied",
     (
         "Kein Zugriff auf Erinnerungen. Änderungen bleiben gespeichert und werden "
         "nachgetragen, sobald der Zugriff da ist. Wurde er abgelehnt, erlaube ihn "
         "unter Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen. Wurde "
-        "noch nie gefragt, führe im Terminal diesen Befehl aus und bestätige die "
-        """Nachfrage: echo '{"op":"request_access"}' | HELPER"""
+        "noch nie gefragt, führe im Terminal die Installation noch einmal aus und "
+        "bestätige die Nachfrage. Der Befehl dafür:"
     ),
 )
 BRIDGE_PROBLEMS = {
@@ -290,8 +293,8 @@ BRIDGE_PROBLEMS = {
         "reminders_no_helper",
         (
             "Das Hilfsprogramm für Erinnerungen lässt sich nicht starten: HELPER. "
-            "Baue es wie in docs/agents/environment.md beschrieben und starte den "
-            "Server neu, mit --helper und dem Pfad zum gebauten Programm."
+            "Führe im Terminal die Installation noch einmal aus; sie baut es neu. "
+            "Der Befehl dafür:"
         ),
     ),
 }
@@ -311,6 +314,28 @@ NOT_SAVED_PROBLEM = (
         "Erinnerungen abgeglichen."
     ),
 )
+COPY_PROBLEM = (
+    "copy_failed",
+    (
+        "Die Kopie in iCloud Drive ist fehlgeschlagen. Deine Änderungen sind auf "
+        "diesem Mac gespeichert. Melde dich in den Systemeinstellungen bei iCloud "
+        "an, schalte dort iCloud Drive ein und prüfe den freien Speicherplatz. Die "
+        "Kopie wird dann nachgeholt."
+    ),
+)
+COPY_HELD_PROBLEM = (
+    "copy_held",
+    (
+        "In iCloud Drive liegt im Ordner Haushalt eine Datei data.json, die nicht "
+        "aus den Daten auf diesem Mac stammt. Sie bleibt unverändert, und solange "
+        "wird nichts kopiert. Sollen ihre Einträge zurück, hole sie, bevor du hier "
+        "etwas anlegst: Die README beschreibt das unter „Getting your entries back "
+        "from the copy“. Sollen die Daten auf diesem Mac gelten, benenne die Datei "
+        "in iCloud Drive um; spätestens nach fünf Minuten wird wieder kopiert."
+    ),
+)
+# the problems whose remedy is to install once more
+INSTALL_AGAIN = {"reminders_denied", "reminders_no_helper"}
 WARNING_TEXTS = {
     "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
     "beiden wird geändert. Lösche die Kopie in Erinnerungen.",
@@ -328,7 +353,10 @@ def _problem(
     text = text.replace("HELPER", named)
     if data is not None:
         text = text.replace("DATA", str(data))
-    return {"code": code, "text": text}
+    problem = {"code": code, "text": text}
+    if code in INSTALL_AGAIN:
+        problem["command"] = shlex.join([sys.executable, str(INSTALL_SCRIPT)])
+    return problem
 
 
 def _warning(code: str, title: str) -> dict:
@@ -447,13 +475,14 @@ class Household:
         clock: Clock,
         reminders: OwnList | None = None,
         helper: Path | None = None,
+        icloud: Path | None = None,
     ) -> None:
         self._data = data
         # only named in what the page says
         self._helper = helper
         # a list made whose id could not be saved yet
         self._new_list: str | None = None
-        self._store = Store(data)
+        self._store = Store(data, icloud)
         self._clock = clock
         self._reminders = reminders
         self._lock = threading.Lock()
@@ -464,7 +493,12 @@ class Household:
         self.wake = threading.Event()
 
     def run(self) -> None:
-        """Bring the tool's list in Reminders up to date. Never raises."""
+        """Bring the tool's list in Reminders up to date. Never raises.
+
+        A copy that failed is tried again first.
+        """
+        if self._store.copy_failed or self._store.copy_held:
+            self.copy()
         if self._reminders is None:
             return
         with self._running:
@@ -480,6 +514,16 @@ class Household:
             except Exception:
                 logging.getLogger(__name__).exception("the run failed")
                 self._problems = [_problem(FAILED_PROBLEM)]
+
+    def copy(self) -> None:
+        """Copy the data that is there to iCloud Drive. Never raises."""
+        with self._lock:
+            try:
+                # A file that cannot be read must not replace a good copy.
+                self._store.load()
+            except Unreadable:
+                return
+            self._store.copy()
 
     def _bridge_problem(self, error: BridgeError) -> dict:
         """Log what Reminders answered, and say what it means on the page."""
@@ -618,6 +662,10 @@ class Household:
             entries = self._store.load()["entries"]
             unreadable = False
             problems = [dict(problem) for problem in self._problems]
+            if self._store.copy_failed:
+                problems.append(_problem(COPY_PROBLEM))
+            if self._store.copy_held:
+                problems.append(_problem(COPY_HELD_PROBLEM))
         except Unreadable:
             entries = {}
             unreadable = True

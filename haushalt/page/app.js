@@ -17,9 +17,26 @@ const WRITE_HEADERS = {
   "X-Haushalt": "1",
 };
 
-function showProblems(texts) {
-  find("problems").textContent = texts.join(" ");
-  find("problems").hidden = texts.length === 0;
+// Each problem stands alone: a sentence of the page, or what the server names,
+// with the command to type where there is one.
+function problemBox(problem) {
+  const { text, command } =
+    typeof problem === "string" ? { text: problem } : problem;
+  const box = element("div", "problem");
+  box.append(element("p", "", text));
+  if (command) box.append(element("code", "command", command));
+  return box;
+}
+
+let problemsSaid = "[]";
+
+function showProblems(problems) {
+  // drawn only when it changes: what is marked in it stays marked
+  const news = JSON.stringify(problems);
+  if (news === problemsSaid) return;
+  problemsSaid = news;
+  find("problems").replaceChildren(...problems.map(problemBox));
+  find("problems").hidden = problems.length === 0;
 }
 
 // Only a data file that cannot be read leaves nothing to show; what keeps
@@ -330,7 +347,7 @@ let drawn = 0;
 function render(wall) {
   onScreen = JSON.stringify(wall);
   drawn += 1;
-  showProblems(wall.problems.map((problem) => problem.text));
+  showProblems(wall.problems);
   drawBoard(wall);
 }
 
@@ -523,7 +540,7 @@ async function openChange(item) {
 async function sayGone() {
   const wall = await load();
   if (wall && !unreadable(wall)) {
-    showProblems([...wall.problems.map((problem) => problem.text), GONE]);
+    showProblems([...wall.problems, GONE]);
   }
 }
 
@@ -732,7 +749,7 @@ async function look() {
     if (find("error").textContent === NO_ANSWER) showError("");
     const said = onScreen && JSON.stringify(JSON.parse(onScreen).problems);
     if (silent || said !== JSON.stringify(wall.problems)) {
-      showProblems(wall.problems.map((problem) => problem.text));
+      showProblems(wall.problems);
     }
     if (news === onScreen && !behind) return;
     const focused = document.activeElement?.dataset.ref;

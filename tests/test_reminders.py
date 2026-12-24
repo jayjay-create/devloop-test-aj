@@ -5,6 +5,8 @@ import copy
 import json
 import os
 import random
+import shlex
+import sys
 import threading
 from contextlib import contextmanager, nullcontext
 from datetime import date, time, timedelta
@@ -1202,6 +1204,11 @@ def test_a_list_whose_id_could_not_be_saved_is_used_again(
     assert stored(data_file)["list"]["id"] in bridge.lists
 
 
+# the install script by its full path, so that it runs from any folder
+SCRIPT = Path(__file__).parent.parent / "haushalt" / "install.py"
+INSTALL_COMMAND = f"{shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT))}"
+
+
 class Answering:
     """A bridge that refuses everything with one code."""
 
@@ -1213,21 +1220,19 @@ class Answering:
 
 
 @pytest.mark.parametrize(
-    ("code", "said"),
+    ("code", "said", "command"),
     [
-        ("no_account", ["iCloud", "Systemeinstellungen"]),
-        ("no_helper", ["/opt/my tools/reminders", "--helper", "environment.md"]),
-        ("failed", ["Ausgabe des Servers", "starte den Server neu"]),
+        ("no_account", ["iCloud", "Systemeinstellungen"], None),
+        ("no_helper", ["/opt/my tools/reminders", "Befehl"], INSTALL_COMMAND),
+        ("failed", ["Ausgabe des Servers", "starte den Server neu"], None),
         (
             "no_access",
-            [
-                """echo '{"op":"request_access"}' | '/opt/my tools/reminders'""",
-                "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen",
-            ],
+            ["Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen", "Befehl"],
+            INSTALL_COMMAND,
         ),
     ],
 )
-def test_each_failure_says_what_to_do(data_file, clock, code, said):
+def test_each_failure_says_what_to_do(data_file, clock, code, said, command):
     home = Household(
         data_file,
         clock,
@@ -1240,6 +1245,9 @@ def test_each_failure_says_what_to_do(data_file, clock, code, said):
     [problem] = home.wall()["problems"]
     for part in said:
         assert part in problem["text"]
+    # set apart, never inside the sentence
+    assert problem.get("command") == command
+    assert "install.py" not in problem["text"]
 
 
 @pytest.mark.parametrize("landed", [False, True], ids=["not written", "written"])
