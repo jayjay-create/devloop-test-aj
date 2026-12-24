@@ -126,7 +126,7 @@ def _empty() -> dict:
     }
 
 
-def _replace(target: Path, content: bytes) -> None:
+def replace_file(target: Path, content: bytes) -> None:
     """Put `content` there in one step, by way of a file beside it."""
     handle, temporary = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
     try:
@@ -179,7 +179,7 @@ class Store:
             folder = self._icloud / "Haushalt"
             # without parents: a missing iCloud Drive is not created
             folder.mkdir(exist_ok=True)
-            _replace(folder / self._path.name, held)
+            replace_file(folder / self._path.name, held)
         except OSError:
             logging.getLogger(__name__).exception("the copy failed")
             self.copy_failed = True
@@ -196,6 +196,6 @@ class Store:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             text = json.dumps(data, ensure_ascii=False, indent=2)
-            _replace(target, text.encode("utf-8"))
+            replace_file(target, text.encode("utf-8"))
         except OSError as error:
             raise NotSaved(str(self._path)) from error
