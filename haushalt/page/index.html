@@ -14,6 +14,8 @@
 		<button type="button" id="new" hidden>Neuer Eintrag</button>
 
 		<form id="form" novalidate hidden>
+			<h2 id="form-title">Neuer Eintrag</h2>
+
 			<label for="kind">Art</label>
 			<select id="kind" name="kind">
 				<option value="maintenance">Wartung</option>
@@ -26,7 +28,7 @@
 			<label for="note">Notiz</label>
 			<textarea id="note" name="note"></textarea>
 
-			<label for="first_due">Erster Termin</label>
+			<label id="due-label" for="first_due">Erster Termin</label>
 			<input id="first_due" name="first_due" type="date" />
 
 			<label for="every">Wiederholung alle</label>

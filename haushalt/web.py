@@ -1,11 +1,12 @@
 """The HTTP interface and the static page, on 127.0.0.1 only."""
 
 import json
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from haushalt.household import Household, Invalid
+from haushalt.household import Gone, Household, Invalid
 from haushalt.store import Unreadable
 
 # A page of another origin cannot set this header without a preflight, which
@@ -48,8 +49,8 @@ class _Handler(BaseHTTPRequestHandler):
         household = self.server.household
         if self.path == "/api/wall":
             self._json(HTTPStatus.OK, household.wall())
-        elif self.path.startswith("/api/entries/"):
-            entry = household.entry(self.path.removeprefix("/api/entries/"))
+        elif (entry_id := self._entry_id()) is not None:
+            entry = household.entry(entry_id)
             if entry is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
             else:
@@ -61,25 +62,66 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if not (
-            self.headers.get_content_type() == "application/json"
-            and self.headers.get(CUSTOM_HEADER)
-            and self.headers.get_all("Origin") == [f"http://{self.server.host}"]
-        ):
-            self._refuse()
+        if not self._may_write():
             return
         household = self.server.household
-        routes = {"/api/entries": household.add, "/api/preview": household.preview}
+        routes = {
+            "/api/entries": household.add,
+            "/api/preview": household.preview,
+            "/api/tick": household.tick,
+        }
         action = routes.get(self.path)
         if action is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        self._write(lambda: action(json.loads(self._body())))
+
+    def do_PUT(self) -> None:
+        household = self.server.household
+        self._write_entry(
+            lambda entry_id: household.change(entry_id, json.loads(self._body()))
+        )
+
+    def do_DELETE(self) -> None:
+        self._write_entry(self.server.household.delete)
+
+    def _write_entry(self, action: Callable[[str], dict]) -> None:
+        """Run a write on the one entry the path names."""
+        if not self._may_write():
+            return
+        entry_id = self._entry_id()
+        if entry_id is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        self._write(lambda: action(entry_id))
+
+    def _entry_id(self) -> str | None:
+        prefix = "/api/entries/"
+        if not self.path.startswith(prefix):
+            return None
+        return self.path.removeprefix(prefix)
+
+    def _may_write(self) -> bool:
+        if (
+            self.headers.get_content_type() == "application/json"
+            and self.headers.get(CUSTOM_HEADER)
+            and self.headers.get_all("Origin") == [f"http://{self.server.host}"]
+        ):
+            return True
+        self._refuse()
+        return False
+
+    def _write(self, action: Callable[[], dict]) -> None:
         try:
-            answer = action(json.loads(self._body()))
+            answer = action()
         except Invalid as invalid:
             self._json(
                 HTTPStatus.BAD_REQUEST,
                 {"field": invalid.field, "error": invalid.message},
+            )
+        except Gone:
+            self._json(
+                HTTPStatus.NOT_FOUND, {"error": "Den Eintrag gibt es nicht mehr."}
             )
         except ValueError, RecursionError:
             self.send_error(HTTPStatus.BAD_REQUEST)

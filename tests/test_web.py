@@ -4,7 +4,7 @@ import socketserver
 import threading
 
 import pytest
-from drafts import SMOKE_DETECTOR
+from drafts import SMOKE_DETECTOR, items_of
 
 from haushalt.household import Household
 from haushalt.web import create_server
@@ -56,7 +56,7 @@ def test_an_added_entry_is_in_the_wall_and_can_be_read_back(server):
     status, seen = call(server, "GET", "/api/wall", own_headers(server))
     assert (status, seen) == (200, wall)
 
-    [item] = [item for month in wall["months"] for item in month["items"]]
+    [item] = items_of(wall)
     status, entry = call(
         server, "GET", f"/api/entries/{item['ref']['entry']}", own_headers(server)
     )
@@ -191,3 +191,82 @@ def test_the_page_cannot_be_framed(server):
     policy = connection.getresponse().headers["Content-Security-Policy"]
 
     assert "frame-ancestors 'none'" in policy
+
+
+def add(server) -> dict:
+    """Add one entry and return its item on the wall."""
+    _, wall = call(server, "POST", "/api/entries", own_headers(server), SMOKE_DETECTOR)
+    [item] = items_of(wall)
+    return item
+
+
+def test_a_tick_answers_with_the_next_date(server):
+    item = add(server)
+
+    status, wall = call(server, "POST", "/api/tick", own_headers(server), item["ref"])
+
+    assert status == 200
+    # ticked on 2026-12-24, counted from completion, six months
+    [after] = items_of(wall)
+    assert after["due"] == "2027-06-24"
+
+
+def test_a_tick_without_an_occurrence_is_refused(server):
+    status, answer = call(server, "POST", "/api/tick", own_headers(server), {})
+
+    assert (status, answer["field"]) == (400, "ref")
+
+
+def test_a_change_answers_with_the_new_values(server):
+    item = add(server)
+    path = f"/api/entries/{item['ref']['entry']}"
+    draft = SMOKE_DETECTOR | {"title": "Filter"}
+
+    status, wall = call(server, "PUT", path, own_headers(server), draft)
+
+    assert status == 200
+    assert [item["title"] for item in items_of(wall)] == ["Filter"]
+    _, entry = call(server, "GET", path, own_headers(server))
+    assert entry["title"] == "Filter"
+
+
+def test_a_change_of_an_entry_that_is_gone_is_not_found(server):
+    status, answer = call(
+        server, "PUT", "/api/entries/e_none", own_headers(server), SMOKE_DETECTOR
+    )
+
+    assert (status, answer) == (404, {"error": "Den Eintrag gibt es nicht mehr."})
+
+
+@pytest.mark.parametrize("header", ["Content-Type", "X-Haushalt", "Origin"])
+def test_a_change_from_elsewhere_is_refused(server, data_file, header):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+    before = data_file.read_bytes()
+    headers = own_headers(server)
+    del headers[header]
+
+    status, _ = call(server, "PUT", path, headers, SMOKE_DETECTOR | {"title": "fremd"})
+
+    assert status == 403
+    assert data_file.read_bytes() == before
+
+
+def test_a_delete_answers_without_the_entry(server):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+
+    status, wall = call(server, "DELETE", path, own_headers(server))
+
+    assert (status, wall["empty"]) == (200, True)
+
+
+@pytest.mark.parametrize("header", ["Content-Type", "X-Haushalt", "Origin"])
+def test_a_delete_from_elsewhere_is_refused(server, data_file, header):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+    before = data_file.read_bytes()
+    headers = own_headers(server)
+    del headers[header]
+
+    status, _ = call(server, "DELETE", path, headers)
+
+    assert status == 403
+    assert data_file.read_bytes() == before

@@ -21,6 +21,18 @@ def shift(day: date, n: int, unit: str) -> date:
     raise ValueError(f"unknown unit: {unit}")
 
 
+def next_in_rhythm(anchor: date, n: int, unit: str, after: date) -> date:
+    """Return the first `anchor + k*n units` (k >= 1) that lies after `after`.
+
+    Every date is counted from the anchor, so a short month moves one date and
+    none of the later ones.
+    """
+    k = 1
+    while (day := shift(anchor, k * n, unit)) <= after:
+        k += 1
+    return day
+
+
 def _shift_months(day: date, months: int) -> date:
     years, month_index = divmod(day.month - 1 + months, 12)
     year, month = day.year + years, month_index + 1

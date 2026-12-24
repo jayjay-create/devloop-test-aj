@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from haushalt import plan
-from haushalt.dates import shift
+from haushalt.dates import next_in_rhythm, shift
 from haushalt.store import Store, Unreadable
 
 
@@ -22,9 +22,11 @@ class Invalid(Exception):
         self.message = message
 
 
-UNITS = ("days", "weeks", "months", "years")
-MODES = ("after_completion", "fixed")
 EARLIEST_YEAR = 1900
+
+
+class Gone(Exception):
+    """The entry a write names is not there."""
 
 
 def _is_count(value: object, lowest: int, highest: int) -> bool:
@@ -55,15 +57,17 @@ def _entry_from(draft: dict) -> dict:
         isinstance(every, list)
         and len(every) == 2
         and _is_count(every[0], 1, 1000)
-        and every[1] in UNITS
+        and every[1] in plan.UNITS
     ):
         raise Invalid("every", "Die Wiederholung braucht 1 bis 1000.")
     try:
         shift(first_due, every[0], every[1])
     except OverflowError, ValueError:
-        raise Invalid("every", "Die Wiederholung reicht zu weit.") from None
+        raise Invalid(
+            "every", "Die Wiederholung reicht über den 31.12.9999 hinaus."
+        ) from None
     mode = draft.get("mode")
-    if mode not in MODES:
+    if mode not in plan.MODES:
         raise Invalid("mode", "Bitte die Zählweise wählen.")
     lead_days = draft.get("lead_days")
     if lead_days is None:
@@ -81,6 +85,46 @@ def _entry_from(draft: dict) -> dict:
         "due": first_due.isoformat(),
         "last_done": None,
     }
+
+
+def _ref_from(ref: dict) -> tuple[str, str]:
+    """The entry and the occurrence a `ref` of the wall names."""
+    if isinstance(ref, dict):
+        entry_id, key = ref.get("entry"), ref.get("key")
+        if isinstance(entry_id, str) and isinstance(key, str):
+            return entry_id, key
+    raise Invalid("ref", "Der Termin ist nicht angegeben.")
+
+
+def _move_to(entry: dict, due: str) -> None:
+    """Make `due` the open occurrence, under a key no ticked one had."""
+    ticked_to = entry.get("ticked_to")
+    if due != entry["due"] and ticked_to is not None and due <= ticked_to:
+        entry["round"] = entry.get("round", 0) + 1
+    entry["due"] = due
+
+
+def _tick_off(entry: dict, today: date) -> None:
+    """Count the open occurrence as done on `today`."""
+    due = _next_due(entry, today).isoformat()
+    entry["ticked_to"] = max(entry["due"], entry.get("ticked_to") or "")
+    # The next date may be the ticked one itself; it is a new occurrence.
+    if due <= entry["ticked_to"]:
+        entry["round"] = entry.get("round", 0) + 1
+    entry["due"] = due
+    entry["last_done"] = today.isoformat()
+
+
+def _next_due(entry: dict, done_on: date) -> date:
+    n, unit = entry["every"]
+    try:
+        if entry["mode"] == "after_completion":
+            return shift(done_on, n, unit)
+        anchor = date.fromisoformat(entry["anchor"])
+        current = date.fromisoformat(entry["due"])
+        return next_in_rhythm(anchor, n, unit, max(current, done_on))
+    except OverflowError, ValueError:
+        raise Invalid("ref", "Der nächste Termin läge nach dem 31.12.9999.") from None
 
 
 UNREADABLE_PROBLEM = {
@@ -104,6 +148,51 @@ class Household:
                 entry_id = f"e_{secrets.token_hex(4)}"
             data["entries"][entry_id] = entry
             self._store.save(data)
+        return self.wall()
+
+    def change(self, entry_id: str, draft: dict) -> dict:
+        """Store what the form holds for an entry.
+
+        `draft` may carry `seen_due`, the date the form was opened with: where
+        `first_due` still equals it, the date was not typed, and the entry keeps
+        the date it has by now.
+        """
+        entry = _entry_from(draft)
+        with self._lock:
+            data = self._store.load()
+            old = data["entries"].get(entry_id)
+            if old is None:
+                raise Gone(entry_id)
+            typed = entry["due"]
+            # A date the form only carried along does not undo a later tick.
+            if typed == draft.get("seen_due"):
+                typed = old["due"]
+            schedule = ("every", "mode")
+            same = typed == old["due"] and all(entry[k] == old[k] for k in schedule)
+            anchor = old["anchor"] if same else typed
+            changed = {**old, **entry, "anchor": anchor, "due": old["due"]}
+            changed["last_done"] = old["last_done"]
+            _move_to(changed, typed)
+            data["entries"][entry_id] = changed
+            self._store.save(data)
+        return self.wall()
+
+    def delete(self, entry_id: str) -> dict:
+        with self._lock:
+            data = self._store.load()
+            if data["entries"].pop(entry_id, None) is not None:
+                self._store.save(data)
+        return self.wall()
+
+    def tick(self, ref: dict) -> dict:
+        entry_id, key = _ref_from(ref)
+        with self._lock:
+            data = self._store.load()
+            entry = data["entries"].get(entry_id)
+            # A ref that is no longer the open occurrence was already ticked.
+            if entry is not None and plan.occurrence_key(entry) == key:
+                _tick_off(entry, self._clock.today())
+                self._store.save(data)
         return self.wall()
 
     def wall(self) -> dict:

@@ -10,6 +10,9 @@ The rules of this project beyond what a tool enforces.
   otherwise arrives as a year of the first century.
 - While a write started by the page is running, the same control starts no
   second one.
+- The second click of a double click does nothing on a control the first one may
+  have moved: the list redraws in between.
+- A button's label never breaks inside a word, at any window width.
 - No action of the page discards what is typed into an open form, except the one
   that closes it.
 - No write of the tool loses text the user can edit outside of it.

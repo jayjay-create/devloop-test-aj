@@ -6,6 +6,8 @@ from haushalt.dates import shift
 
 DEFAULT_LEAD_DAYS = {"maintenance": 7, "inspection": 28}
 KIND_TEXTS = {"maintenance": "Wartung", "inspection": "Prüftermin"}
+UNITS = ("days", "weeks", "months", "years")
+MODES = ("after_completion", "fixed")
 SOON_DAYS = 14
 MONTH_NAMES = (
     "Januar",
@@ -33,6 +35,12 @@ def tone(due: date, today: date) -> str:
     return "soon" if (due - today).days <= SOON_DAYS else "later"
 
 
+def occurrence_key(entry: dict) -> str:
+    """Name the open occurrence: its date, numbered where the date was used before."""
+    number = entry.get("round", 0)
+    return f"{entry['due']}~{number}" if number else entry["due"]
+
+
 def wall(entries: dict, today: date) -> dict:
     """Twelve month rows from the current one.
 
@@ -48,7 +56,7 @@ def wall(entries: dict, today: date) -> dict:
     for entry_id, entry in sorted(entries.items(), key=lambda pair: pair[1]["due"]):
         due = date.fromisoformat(entry["due"])
         item = {
-            "ref": {"entry": entry_id, "key": entry["due"]},
+            "ref": {"entry": entry_id, "key": occurrence_key(entry)},
             "kind": entry["kind"],
             "kind_text": KIND_TEXTS[entry["kind"]],
             "title": entry["title"],
@@ -57,7 +65,7 @@ def wall(entries: dict, today: date) -> dict:
             "due_text": date_text(due),
             "tone": tone(due, today),
             "label": None,
-            "can": [],
+            "can": ["tick", "change", "delete"],
         }
         offset = (due.year - first.year) * 12 + due.month - first.month
         if offset < len(months):
