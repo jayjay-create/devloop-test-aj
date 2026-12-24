@@ -7,13 +7,14 @@ import selectors
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import FloatRect, Locator, Page, Route, expect
+from playwright.sync_api import APIResponse, FloatRect, Locator, Page, Route, expect
 
 from haushalt.bridge import FakeBridge
 from haushalt.household import Household, SystemClock
@@ -26,10 +27,11 @@ ROOT = Path(__file__).parent.parent
 class Program:
     def __init__(self, data_file: Path) -> None:
         self.data_file = data_file
+        self.run = ["-m", "haushalt"]
         self.process: subprocess.Popen | None = None
 
     def start(self, *options: str) -> str:
-        command = [sys.executable, "-m", "haushalt", "--data", str(self.data_file)]
+        command = [sys.executable, *self.run, "--data", str(self.data_file)]
         self.process = subprocess.Popen(
             [*command, "--port", "0", *options],
             cwd=ROOT,
@@ -1773,7 +1775,7 @@ def test_a_long_word_in_a_problem_wraps(page: Page, data_file):
     )
     household.run()
     [(list_id, found)] = bridge.lists.items()
-    [item] = found["items"].values()
+    [item] = [i for i in found["items"].values() if i["title"].startswith("Lüftung")]
     bridge.add_item(list_id, **{k: item[k] for k in ("title", "url", "notes", "due")})
     household.run()
 
@@ -1785,3 +1787,186 @@ def test_a_long_word_in_a_problem_wraps(page: Page, data_file):
         expect(said).to_be_visible()
         expect(said).to_contain_text("gibt es doppelt")
         assert said.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+
+
+def tiles(page: Page) -> Locator:
+    """The next dates, which say how far off each is."""
+    return page.locator("#tiles")
+
+
+def until(check: Callable[[], object], seconds: float = 5) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "it did not happen"
+        time.sleep(0.05)
+
+
+def test_a_tick_on_the_iphone_shows_in_the_open_page_without_reloading(
+    page: Page, program, tmp_path
+):
+    reminders = tmp_path / "reminders.json"
+    program.run = ["tests/fake_server.py"]
+    page.clock.install()
+    page.goto(program.start("--helper", str(reminders)))
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+    today = date.today()
+    add(page, "Wartung", "Filter", today.isoformat())
+    expect(tiles(page)).to_contain_text("heute")
+
+    def items() -> list:
+        if not reminders.exists():
+            return []
+        lists = json.loads(reminders.read_text())["lists"].values()
+        return [item for found in lists for item in found["items"].values()]
+
+    def filters() -> list:
+        return [item for item in items() if item["title"].startswith("Filter")]
+
+    until(filters)
+    page.evaluate("window.notReloaded = true")
+
+    stored = json.loads(reminders.read_text())
+    for found in stored["lists"].values():
+        for item in found["items"].values():
+            if item["title"].startswith("Filter"):
+                item.update(completed=True, completed_on=today.isoformat())
+    reminders.write_text(json.dumps(stored))
+
+    def counted() -> bool:
+        stored = json.loads(program.data_file.read_text())
+        return [e["last_done"] for e in stored["entries"].values()] == [
+            today.isoformat()
+        ]
+
+    until(counted)
+    page.clock.run_for(61_000)
+
+    expect(tiles(page)).not_to_contain_text("heute")
+    assert page.evaluate("window.notReloaded") is True
+
+
+@pytest.fixture
+def phone(data_file):
+    """A household whose reminder can be ticked as on the iPhone."""
+
+    class Phone:
+        def __init__(self) -> None:
+            self.bridge = FakeBridge()
+            self.household = Household(data_file, SystemClock(), OwnList(self.bridge))
+
+        def add(self, title: str) -> None:
+            self.household.add(
+                {
+                    "kind": "maintenance",
+                    "title": title,
+                    "first_due": date.today().isoformat(),
+                    "every": [6, "months"],
+                    "mode": "after_completion",
+                }
+            )
+            self.household.run()
+
+        def tick(self, title: str) -> None:
+            [found] = self.bridge.lists.values()
+            [item] = [
+                i for i in found["items"].values() if i["title"].startswith(title)
+            ]
+            item.update(completed=True, completed_on=date.today().isoformat())
+            self.household.run()
+
+    return Phone()
+
+
+def test_coming_back_to_the_page_shows_what_was_ticked_meanwhile(page: Page, phone):
+    phone.add("Filter")
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(tiles(page)).to_contain_text("heute")
+        phone.tick("Filter")
+
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+        expect(tiles(page)).not_to_contain_text("heute")
+
+
+def test_a_look_for_news_keeps_what_is_typed_and_where_the_focus_is(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    page.clock.install()
+    with serving(phone.household) as address:
+        page.goto(address)
+        open_entry(page, "Sieb")
+        page.get_by_label("Notiz").fill("Keller")
+        entry(page, "Sieb").first.focus()
+        phone.tick("Filter")
+
+        page.clock.run_for(61_000)
+
+        expect(tiles(page)).to_contain_text("in 1")
+        expect(page.get_by_label("Notiz")).to_have_value("Keller")
+        expect(entry(page, "Sieb").first).to_be_focused()
+
+
+def test_a_look_that_finds_nothing_new_draws_nothing_again(page: Page, phone):
+    phone.add("Filter")
+    page.clock.install()
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(entry(page, "Filter").first).to_be_visible()
+        entry(page, "Filter").first.evaluate("button => button.dataset.same = '1'")
+        with page.expect_response("**/api/wall"):
+            page.clock.run_for(61_000)
+        page.wait_for_load_state("networkidle")
+
+        expect(entry(page, "Filter").first).to_have_attribute("data-same", "1")
+
+
+def test_a_look_for_news_leaves_a_message_of_the_page_standing(page: Page, phone):
+    phone.add("Filter")
+    phone.add("Sieb")
+    page.clock.install()
+    with serving(phone.household) as address:
+        page.goto(address)
+        page.route("**/api/entries/*", lambda route: route.abort())
+        entry(page, "Sieb").first.click()
+        expect(page.locator("#problems")).to_have_text("Der Server antwortet nicht.")
+        phone.tick("Filter")
+
+        page.clock.run_for(61_000)
+
+        expect(tiles(page)).to_contain_text("in 1")
+        expect(page.locator("#problems")).to_be_visible()
+        expect(page.locator("#problems")).to_have_text("Der Server antwortet nicht.")
+
+
+def test_a_late_answer_to_a_look_does_not_undo_a_newer_write(page: Page, phone):
+    phone.add("Filter")
+    held: list[tuple[Route, APIResponse]] = []
+
+    def hold(route: Route) -> None:
+        held.append((route, route.fetch()))
+
+    with serving(phone.household) as address:
+        page.goto(address)
+        expect(tiles(page)).to_contain_text("heute")
+        page.route("**/api/wall", hold)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        until_held(page, held)
+        open_entry(page, "Filter")
+        panel_button(page, "Abhaken").click()
+        expect(tiles(page)).not_to_contain_text("heute")
+
+        route, response = held[0]
+        with page.expect_response("**/api/wall"):
+            route.fulfill(response=response)
+        page.wait_for_load_state("networkidle")
+
+        expect(tiles(page)).not_to_contain_text("heute")
+
+
+def until_held(page: Page, held: list) -> None:
+    for _ in range(100):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the page asked for nothing")

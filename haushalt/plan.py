@@ -306,6 +306,47 @@ def retire(record: dict, state: str) -> None:
     """Take a reminder out of `open`: no date of its occurrence stays with it."""
     record.update(state=state, key=None, title=None, note=None, missing_since=None)
     record["pending"] = None
+    record.pop("moved", None)
+
+
+def _reached(pending: dict | None, item: Seen) -> bool:
+    """Whether the item shows what the write `pending` was to put on it."""
+    if pending is None:
+        return False
+    moved = _moved_date_says(pending, item)
+    if moved is not None:
+        return moved
+    held = pending["held_title"]
+    return pending["title"] == held or item.title != held
+
+
+def ticked(
+    records: dict, listing: Listing, today: date
+) -> list[tuple[str, date, Seen]]:
+    """The open reminders ticked in Reminders, each with the day of the tick.
+
+    A completed copy, or an item whose id changed, counts too. One ticked while
+    it still showed the occurrence before is settled here: that tick was not for
+    the one it was to show.
+    """
+    found: dict[str, tuple[date, Seen]] = {}
+    for item in listing.seen:
+        record = records.get(item.rid)
+        if record is None or record["state"] != "open" or record["entry"] is None:
+            continue
+        if not item.completed:
+            continue
+        day = date.fromisoformat(item.completed_on) if item.completed_on else today
+        if item.rid not in found or day < found[item.rid][0]:
+            found[item.rid] = day, item
+    ticks = []
+    for rid, (day, item) in found.items():
+        record = records[rid]
+        if record.get("moved") and not _reached(record["pending"], item):
+            retire(record, "settled")
+        else:
+            ticks.append((rid, day, item))
+    return sorted(ticks, key=lambda tick: (tick[1], tick[0]))
 
 
 @dataclass(frozen=True)
@@ -340,11 +381,12 @@ def _due(day: date, written: str | None, now: datetime) -> str:
     return at.isoformat(timespec="minutes")
 
 
-def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
+def _rekey(records: dict, opens: dict) -> None:
     """Give a reminder whose occurrence is gone to another of its entry.
 
     Where there is none, it is completed. Neither removes what the user typed
-    into it. One ticked in Reminders stays with what it was ticked for.
+    into it. Until the new one is written to it, it is marked `moved`: it still
+    shows the one before.
     """
     taken = {
         (record["entry"], record["key"])
@@ -355,13 +397,13 @@ def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
     for entry_id, key in opens:
         if (entry_id, key) not in taken:
             free.setdefault(entry_id, []).append(key)
-    for rid, record in records.items():
-        if record["state"] != "open" or (record["entry"], record["key"]) in opens:
+    for record in records.values():
+        if record["state"] != "open" or record["entry"] is None:
             continue
-        if rid in seen and seen[rid].completed:
-            retire(record, "settled")
-        elif keys := free.get(record["entry"]):
-            record["key"] = keys.pop(0)
+        if (record["entry"], record["key"]) in opens:
+            continue
+        if keys := free.get(record["entry"]):
+            record.update(key=keys.pop(0), moved=True)
         else:
             retire(record, "complete")
 
@@ -389,11 +431,23 @@ def reminders(
         for item in listing.seen
         if item.item_id is not None and item.rid not in listing.duplicates
     }
-    _rekey(records, opens, seen)
+    _rekey(records, opens)
     ops: list[Op] = []
     warnings: list[LeftAlone] = []
+    month = f"{today:%Y-%m}"
     for rid, record in list(records.items()):
+        beat = record["entry"] is None
+        # a heartbeat of an earlier month that still nags is ticked off
+        if beat and record["state"] == "open" and record["key"] != _beat_key(month):
+            if record["item_id"] is None and rid not in found:
+                del records[rid]  # it never got to Reminders
+                continue
+            retire(record, "complete")
         if record["state"] == "settled":
+            if beat:
+                del records[rid]  # no entry goes that would take it along
+            elif rid in listing.duplicates and not all(i.completed for i in found[rid]):
+                warnings.append(LeftAlone("reminder_duplicate", found[rid][0].title))
             continue
         if rid in listing.duplicates:
             warnings.append(LeftAlone("reminder_duplicate", found[rid][0].title))
@@ -413,6 +467,10 @@ def reminders(
                 retire(record, "settled")
             case "complete":
                 ops.append(Complete(rid))
+            case "open" if beat:
+                op = _heartbeat(rid, record, own, entries, opens, now)
+                if op is not None:
+                    ops.append(op)
             case "open":
                 op = _open(rid, record, own, entries, opens, now)
                 if op is not None:
@@ -437,7 +495,65 @@ def reminders(
         op = _open(rid, records[rid], None, entries, opens, now)
         assert op is not None
         ops.append(op)
+    # the first run of a month says that the tool runs, once
+    if month not in data.get("heartbeats", []):
+        data["heartbeats"] = [*data.get("heartbeats", []), month]
+        rid = new_rid()
+        records[rid] = {
+            "entry": None,
+            "key": _beat_key(month),
+            "state": "open",
+            "item_id": None,
+            "title": None,
+            "note": None,
+            "pending": None,
+            "missing_since": None,
+        }
+        op = _heartbeat(rid, records[rid], None, entries, opens, now)
+        assert op is not None
+        ops.append(op)
     return ops, warnings
+
+
+def _beat_key(month: str) -> str:
+    return f"heartbeat/{month}"
+
+
+def heartbeat_title(entries: dict, opens: dict) -> str:
+    """That the tool runs, and the next three dates."""
+    soonest = sorted(
+        (due, key, entry, missed) for (entry, key), (due, missed) in opens.items()
+    )
+    dates = [
+        reminder_title(entries[entry], due, missed)
+        for due, _, entry, missed in soonest[:3]
+    ]
+    then = f"Als Nächstes: {'; '.join(dates)}" if dates else "Zurzeit steht nichts an."
+    return f"Haushalt läuft. {then}"
+
+
+def _heartbeat(
+    rid: str,
+    record: dict,
+    item: Seen | None,
+    entries: dict,
+    opens: dict,
+    now: datetime,
+) -> Op | None:
+    """What the reminder of this month needs: it is made once and then left.
+
+    Deleted by the user, it is not made again.
+    """
+    if item is not None:
+        record["pending"] = None
+        if item.completed:
+            retire(record, "settled")
+        return None
+    if record["item_id"] is not None:
+        return None
+    content = Content(heartbeat_title(entries, opens), "", _due(now.date(), None, now))
+    record["pending"] = _pending(content, None)
+    return Create(rid, content)
 
 
 def _pending(content: Content, item: Seen | None) -> dict:
@@ -476,6 +592,8 @@ def _settle(rid: str, record: dict, item: Seen) -> None:
     pending, record["pending"] = record["pending"], None
     if pending is None:
         return
+    if record.get("moved") and _reached(pending, item):
+        record.pop("moved")
     # Never written before: it was to be created, and it is there.
     landed = True if record["title"] is None else _moved_date_says(pending, item)
     title = landed
@@ -511,6 +629,7 @@ def _open(
         # A new item is wanted: nothing of the old one stays. Kept, its id would
         # keep the new one from being known where the answer never gets here.
         record.update(item_id=None, title=None, note=None, missing_since=None)
+        record.pop("moved", None)
         content = Content(
             reminder_title(entry, due, missed), entry["note"], _due(day, None, now)
         )
@@ -525,6 +644,7 @@ def _open(
     content = Content(reminder_title(entry, due, missed), entry["note"], at)
     written = (record["title"], record["note"], item.due)
     if written == (content.title, content.note, content.due):
+        record.pop("moved", None)
         return None
     record["pending"] = _pending(content, item)
-    return Update(rid, content)
+    return Update(rid, content, record.get("moved", False))

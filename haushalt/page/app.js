@@ -55,6 +55,7 @@ function opener(item, className, parts) {
     `${className} kind-${item.kind} ${item.tone}`,
   );
   control.type = "button";
+  control.dataset.ref = `${item.ref.entry} ${item.ref.key}`;
   // a name too long for the button is cut, so the whole of it is here
   control.title = [item.title, item.due_text, item.kind_text, item.label]
     .filter(Boolean)
@@ -257,8 +258,19 @@ function tick() {
   );
 }
 
+// What is on screen, and how often it was drawn: a look for news that was
+// sent before the latest drawing is old.
+let onScreen = "";
+let drawn = 0;
+
 function render(wall) {
+  onScreen = JSON.stringify(wall);
+  drawn += 1;
   showProblems(wall.problems.map((problem) => problem.text));
+  drawBoard(wall);
+}
+
+function drawBoard(wall) {
   const usable = !unreadable(wall);
   find("first").hidden = !(usable && wall.empty);
   find("new").hidden = !(usable && !wall.empty);
@@ -529,6 +541,42 @@ async function load() {
   }
 }
 
+// How often the open page looks for what changed without it, in milliseconds.
+const LOOK_EVERY = 60_000;
+
+// The buttons of one occurrence: its tile and its place on the planner.
+function buttonsOf(ref) {
+  return [...document.querySelectorAll(`[data-ref="${CSS.escape(ref)}"]`)];
+}
+
+// Draws what was ticked on the iPhone meanwhile. It draws only what is new,
+// keeps the focus, and leaves the problems line alone unless the server's own
+// problems changed: a message of the page stands there.
+async function look() {
+  const before = drawn;
+  try {
+    const response = await fetch("/api/wall");
+    const wall = await response.json();
+    const news = JSON.stringify(wall);
+    if (before !== drawn || news === onScreen) return;
+    const said = onScreen && JSON.stringify(JSON.parse(onScreen).problems);
+    const focused = document.activeElement?.dataset.ref;
+    const place = focused
+      ? buttonsOf(focused).indexOf(document.activeElement)
+      : -1;
+    if (said === JSON.stringify(wall.problems)) {
+      onScreen = news;
+      drawn += 1;
+      drawBoard(wall);
+    } else {
+      render(wall);
+    }
+    if (focused) buttonsOf(focused)[place]?.focus();
+  } catch {
+    // no news; a write says it where the server does not answer
+  }
+}
+
 find("first").addEventListener("click", openForm);
 find("new").addEventListener("click", openForm);
 function close() {
@@ -551,4 +599,6 @@ form.addEventListener("input", () => {
   showFields();
   showPreview();
 });
+setInterval(look, LOOK_EVERY);
+window.addEventListener("focus", look);
 load();

@@ -40,8 +40,18 @@ on the Mac only; it needs `swiftc` (Command Line Tools or Xcode). The server
 uses it only when started with `--helper <built helper>`; without that option no
 reminder is written and the page says nothing about Reminders. With it, the same
 process also brings the list "Haushalt (Tool)" up to date: at start, after every
-write of the page and every five minutes. What Reminders refuses is logged with
-its code and message on stderr of the server.
+write of the page and every five minutes. Each of these runs also takes over
+what was ticked in that list, with the day of the tick, and the first run of a
+month puts one reminder there, with an alarm, that says the tool runs and what
+is due next. An open page looks for news once a minute and when its window gets
+the focus. What Reminders refuses is logged with its code and message on stderr
+of the server.
+
+To try this without Reminders, the tests have a server that keeps the list in a
+file and runs ten times a second; ticking means setting `completed` and
+`completed_on` in that file:
+
+    uv run python tests/fake_server.py --data <file> --port 0 --helper <file for the list>
 
 No install script builds the helper yet. By hand, from the project directory
 (these three commands have not been run by the run that wrote them):

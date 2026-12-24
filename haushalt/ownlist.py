@@ -55,6 +55,7 @@ class Create:
 class Update:
     rid: str
     content: Content
+    moves: bool = False  # to another occurrence than the item shows
 
 
 @dataclass(frozen=True)
@@ -258,6 +259,10 @@ class OwnList:
         if not _is_own(item, op.rid, record):
             return "foreign", None
         match op:
+            # ticked since it was read: moved now, the tick would seem to be for
+            # the occurrence written
+            case Update(moves=True) if item["completed"]:
+                return "ticked", None
             case Create(content=content) | Update(content=content):
                 changed: dict[str, object] = {"due": content.due}
                 # A title the user edited stays while the tool's own does. Where
