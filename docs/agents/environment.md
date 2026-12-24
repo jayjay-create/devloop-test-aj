@@ -33,6 +33,19 @@ money.
 After a pull: `uv sync`, `npm ci`, and the command under "Installed outside the project"
 where the version of Playwright changed. Restart a running server.
 
+## Apple Reminders
+
+The tool reaches Reminders through the Swift helper `helper/reminders.swift`,
+on the Mac only; it needs `swiftc` (Command Line Tools or Xcode). The running
+server does not use it yet, and nothing builds it except its own test:
+
+    HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
+
+That test is skipped in every other run and in CI. The first run makes macOS ask
+for access to Reminders, which a person has to confirm. It creates three lists
+named `Haushalt Test <id>` in the iCloud account; no operation of the tool
+removes a list, so delete them in Reminders afterwards.
+
 ## Installed outside the project
 
 - Chromium for the tests of the page: `uv run playwright install chromium`, lands in `~/Library/Caches/ms-playwright`
