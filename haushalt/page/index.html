@@ -13,8 +13,39 @@
 		<button type="button" id="first" hidden>Ersten Eintrag anlegen</button>
 		<button type="button" id="new" hidden>Neuer Eintrag</button>
 
+		<div id="board" hidden>
+			<div id="tiles"></div>
+			<div id="planner-scroll">
+				<div id="planner">
+					<div class="row">
+						<span></span>
+						<div id="days"></div>
+						<span></span>
+					</div>
+					<div id="months"></div>
+				</div>
+			</div>
+			<p id="legend">
+				<span class="kind-maintenance">Wartung</span>
+				<span class="kind-inspection">Prüftermin</span>
+				<span class="kind-cancellation">Kündigungsfrist</span>
+				<span class="soon">gelb: dringend</span>
+				<span class="overdue">rot: überfällig</span>
+			</p>
+		</div>
+
+		<section id="beyond" hidden>
+			<h2>Später</h2>
+			<ul></ul>
+		</section>
+		<section id="undated" hidden>
+			<h2>Keine Frist offen</h2>
+			<ul></ul>
+		</section>
+
 		<form id="form" novalidate hidden>
 			<h2 id="form-title">Neuer Eintrag</h2>
+			<p id="facts" hidden></p>
 
 			<label for="kind">Art</label>
 			<select id="kind" name="kind">
@@ -91,16 +122,21 @@
 				name="lead_days"
 				type="number"
 				min="0"
-				placeholder="Wartung 7, Prüftermin 28, Kündigungsfrist 42"
+				aria-describedby="lead-defaults"
 			/>
+			<small id="lead-defaults">
+				Ohne Angabe: Wartung 7, Prüftermin 28, Kündigungsfrist 42
+			</small>
 
 			<p id="error" role="alert" hidden></p>
-			<span>
-				<button type="submit">Speichern</button>
+			<p id="status" role="status" hidden></p>
+			<span class="actions">
+				<button type="button" id="tick" hidden>Abhaken</button>
+				<button type="submit" id="save">Speichern</button>
+				<button type="button" id="cancel" hidden>Gekündigt</button>
+				<button type="button" id="delete" hidden>Löschen</button>
 				<button type="button" id="close">Schließen</button>
 			</span>
 		</form>
-
-		<ul id="entries"></ul>
 	</body>
 </html>

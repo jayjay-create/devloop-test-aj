@@ -3,6 +3,12 @@
 const find = (id) => document.getElementById(id);
 const form = find("form");
 
+for (let day = 1; day <= 31; day += 1) {
+  const column = document.createElement("span");
+  column.textContent = day;
+  find("days").append(column);
+}
+
 const NO_ANSWER = "Der Server antwortet nicht.";
 const GONE = "Den Eintrag gibt es nicht mehr.";
 const WRITE_HEADERS = {
@@ -20,50 +26,142 @@ function showError(text) {
   find("error").hidden = text === "";
 }
 
-function line(item) {
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// A control the first click of a double click may have moved, or put under the
+// pointer, does nothing on the second.
+function once(control, action) {
+  control.addEventListener("click", (event) => {
+    if (event.detail <= 1) action();
+    else event.preventDefault();
+  });
+}
+
+// The button of an entry, wherever it stands: a click opens its panel.
+function opener(item, className, parts) {
+  const control = element(
+    "button",
+    `${className} kind-${item.kind} ${item.tone}`,
+  );
+  control.type = "button";
+  // a name too long for the button is cut, so the whole of it is here
+  control.title = [item.title, item.due_text, item.kind_text, item.label]
+    .filter(Boolean)
+    .join(", ");
+  // the space is where a narrow row breaks, instead of inside a word
+  for (const part of parts) control.append(part, " ");
+  once(control, () => openChange(item));
+  return control;
+}
+
+function texts(...pairs) {
+  return pairs
+    .filter(([, text]) => text)
+    .map(([className, text]) => element("span", className, text));
+}
+
+function tile(item) {
+  const box = element("div", "tile");
+  const parts = texts(
+    ["countdown", item.countdown],
+    ["name", item.title],
+    ["label", item.label],
+  );
+  box.append(opener(item, "card", parts));
+  return box;
+}
+
+function mark(item) {
   const row = document.createElement("li");
-  row.className = item.tone;
-  const parts = [
-    item.due_text,
-    item.title,
-    item.kind_text,
-    item.label,
-    item.note,
-  ];
-  for (const text of parts.filter(Boolean)) {
-    const part = document.createElement("span");
-    part.textContent = text;
-    // the space is where a narrow row breaks, instead of inside a word
-    row.append(part, " ");
-  }
-  const actions = document.createElement("span");
-  actions.className = "actions";
-  if (item.can.includes("tick")) {
-    actions.append(button("Abhaken", () => tick(item.ref)));
-  }
-  if (item.can.includes("change")) {
-    actions.append(button("Ändern", () => openChange(item.ref.entry)));
-  }
-  if (item.can.includes("cancel")) {
-    actions.append(button("Gekündigt", () => cancel(item)));
-  }
-  if (item.can.includes("delete")) {
-    actions.append(button("Löschen", () => remove(item)));
-  }
-  row.append(actions);
+  row.dataset.column = item.column;
+  const parts = texts(
+    ["mark", String(item.day)],
+    ["name", item.title],
+    ["earlier", item.earlier],
+    ["label", item.label],
+  );
+  row.append(opener(item, "marked", parts));
   return row;
 }
 
-function button(text, action) {
-  const control = document.createElement("button");
-  control.type = "button";
-  control.textContent = text;
-  // The list redraws and re-sorts under the pointer, so the second click of a
-  // double click would reach a button nobody aimed at.
-  control.addEventListener("click", (event) => {
-    if (event.detail <= 1) action();
-  });
-  return control;
+function listed(item) {
+  const row = document.createElement("li");
+  const parts = texts(
+    // without a date, the heading of the list says so
+    ["due", item.due && item.due_text],
+    ["name", item.title],
+    ["kind", item.kind_text],
+    ["label", item.label],
+  );
+  row.append(opener(item, "listed", parts));
+  return row;
+}
+
+function month(data, today) {
+  const row = element("div", "row");
+  const lanes = element("div", "lanes");
+  const track = element("ul", "track");
+  track.append(...data.items.map(mark));
+  if (today) {
+    // before the entries, so that they are painted over it
+    const line = element("span", "today");
+    line.style.left = `${((today - 1) / 31) * 100}%`;
+    lanes.append(line);
+  }
+  lanes.append(track);
+  const count = element(
+    "span",
+    data.busy ? "count busy" : "count",
+    String(data.count),
+  );
+  row.append(element("span", "month-name", data.label), lanes, count);
+  return row;
+}
+
+const GAP = 4;
+
+// Puts each entry of a month at its day, and one that would overlap another
+// into a further line. Only the page knows how wide a name is.
+function arrange(track) {
+  const width = track.getBoundingClientRect().width;
+  if (width === 0) return;
+  const day = width / 31;
+  // the style sheet says how high a lane is
+  const lane = parseFloat(getComputedStyle(track).getPropertyValue("--lane"));
+  const lines = [];
+  for (const row of track.children) {
+    const column = Number(row.dataset.column);
+    row.classList.remove("flipped");
+    row.style.cssText = "left: 0";
+    const wanted = row.getBoundingClientRect().width;
+    const after = width - (column - 1) * day;
+    const before = column * day;
+    // near the month's end the name stands left of the day
+    const flipped = wanted > after && before > after;
+    const taken = Math.min(wanted, flipped ? before : after);
+    const start = flipped ? before - taken : (column - 1) * day;
+    row.classList.toggle("flipped", flipped);
+    row.style.left = `${start}px`;
+    row.style.width = `${taken}px`;
+    const free = (line) =>
+      line.every(
+        ([from, to]) => start >= to + GAP || start + taken + GAP <= from,
+      );
+    let index = lines.findIndex(free);
+    if (index < 0) index = lines.push([]) - 1;
+    lines[index].push([start, start + taken]);
+    row.style.top = `${index * lane}px`;
+  }
+  track.style.height = `${Math.max(lines.length, 1) * lane}px`;
+}
+
+function arrangeAll() {
+  for (const track of document.querySelectorAll(".track")) arrange(track);
 }
 
 async function send(method, url, body) {
@@ -78,39 +176,79 @@ async function send(method, url, body) {
 // The controls whose write is running, by key; each starts no second one.
 const busy = new Set();
 
-async function write(key, method, url, body) {
+async function write(key, method, url, body, done) {
   if (busy.has(key)) return;
   busy.add(key);
+  const sent = opening;
+  const date = shown?.ref.key;
+  // whether the panel, and the date on it, that the write was started from are
+  // still the ones on screen
+  const current = () =>
+    sent === opening && shown?.ref.key === date && !form.hidden;
   try {
     const { response, answer } = await send(method, url, body);
-    if (response.ok) render(answer);
-    else if (response.status === 404) await sayGone();
-    else showProblems([answer.error]);
+    if (response.ok) {
+      render(answer);
+      if (current()) done();
+    } else if (response.status === 404) {
+      await sayGone();
+      if (current()) settle(GONE, []);
+    } else if (current()) {
+      showError(answer.error);
+    } else {
+      showProblems([answer.error]);
+    }
   } catch {
-    showProblems([NO_ANSWER]);
+    if (current()) showError(NO_ANSWER);
+    else showProblems([NO_ANSWER]);
   } finally {
     busy.delete(key);
   }
 }
 
-function remove(item) {
-  const key = `delete ${item.ref.entry}`;
-  if (busy.has(key)) return;
-  if (!confirm(`„${item.title}“ wirklich löschen?`)) return;
-  write(key, "DELETE", `/api/entries/${item.ref.entry}`);
+// After an action of the panel it closes, unless that would discard what is
+// typed; then it stays and says what happened.
+function settle(text, offered) {
+  if (!typed()) {
+    form.hidden = true;
+    return;
+  }
+  showError("");
+  find("status").textContent = text;
+  find("status").hidden = false;
+  find("facts").hidden = true;
+  for (const id of ["tick", "cancel", "delete", "save"]) {
+    if (!offered.includes(id)) find(id).hidden = true;
+  }
 }
 
-function cancel(item) {
-  const key = `cancel ${item.ref.entry}`;
+function remove() {
+  const { ref, title } = shown;
+  const key = `delete ${ref.entry}`;
   if (busy.has(key)) return;
-  const question = `„${item.title}“ ist gekündigt? Der Eintrag endet damit.`;
+  if (!confirm(`„${title}“ wirklich löschen?`)) return;
+  write(key, "DELETE", `/api/entries/${ref.entry}`, undefined, () =>
+    settle(GONE, []),
+  );
+}
+
+function cancel() {
+  const { ref, title } = shown;
+  const key = `cancel ${ref.entry}`;
+  if (busy.has(key)) return;
+  const question = `„${title}“ ist gekündigt? Der Eintrag endet damit.`;
   if (!confirm(question)) return;
-  write(key, "POST", `/api/entries/${item.ref.entry}/cancel`, {});
+  write(key, "POST", `/api/entries/${ref.entry}/cancel`, {}, () =>
+    settle(GONE, []),
+  );
 }
 
-function tick(ref) {
-  // Each occurrence has its own button: a contract can show several.
-  write(`tick ${ref.entry} ${ref.key}`, "POST", "/api/tick", ref);
+function tick() {
+  const { ref } = shown;
+  // Each occurrence is ticked on its own: a contract can show several.
+  write(`tick ${ref.entry} ${ref.key}`, "POST", "/api/tick", ref, () =>
+    settle("Abgehakt.", ["cancel", "delete", "save"]),
+  );
 }
 
 function render(wall) {
@@ -118,12 +256,20 @@ function render(wall) {
   const usable = wall.problems.length === 0;
   find("first").hidden = !(usable && wall.empty);
   find("new").hidden = !(usable && !wall.empty);
-  const items = [
-    ...wall.months.flatMap((month) => month.items),
-    ...wall.beyond,
-    ...wall.undated,
-  ];
-  find("entries").replaceChildren(...items.map(line));
+  find("board").hidden = !(usable && !wall.empty);
+  find("tiles").replaceChildren(...wall.tiles.map(tile));
+  find("months").replaceChildren(
+    ...wall.months.map((data, index) =>
+      month(data, index === 0 ? wall.today : null),
+    ),
+  );
+  for (const name of ["beyond", "undated"]) {
+    find(name).hidden = wall[name].length === 0;
+    find(name)
+      .querySelector("ul")
+      .replaceChildren(...wall[name].map(listed));
+  }
+  arrangeAll();
 }
 
 let saving = false;
@@ -136,15 +282,51 @@ let edited = null;
 // Which opening of the form is on screen, so that a late answer leaves the
 // next one alone.
 let opening = 0;
+// The occurrence the panel was opened on, as the wall shows it.
+let shown = null;
+// The fields as the panel was filled.
+let filled = "";
 
-function showForm(entry) {
+// Everything the form holds, also what the chosen kind does not show.
+function values() {
+  return JSON.stringify(
+    [...form.elements]
+      .filter((field) => field.name)
+      .map((field) => [field.value, field.validity.badInput]),
+  );
+}
+
+// Whether something was typed since the panel was filled.
+function typed() {
+  return values() !== filled;
+}
+
+// Name, kind, countdown and date of the occurrence, and what can be done.
+function showItem(item) {
+  shown = item;
+  form.className = item ? `kind-${item.kind} ${item.tone}` : "";
+  find("form-title").textContent = item ? item.title : "Neuer Eintrag";
+  const facts = item
+    ? [item.kind_text, item.countdown, item.due_text, item.label]
+    : [];
+  find("facts").textContent = facts.filter(Boolean).join(" · ");
+  find("facts").hidden = !item;
+  find("status").hidden = true;
+  for (const id of ["tick", "cancel", "delete"]) {
+    find(id).hidden = !item?.can.includes(id);
+  }
+}
+
+function showForm(entry, item) {
   opening += 1;
   edited = entry;
   form.reset();
   showError("");
-  find("form-title").textContent = entry ? "Eintrag ändern" : "Neuer Eintrag";
+  showItem(item);
+  find("save").hidden = false;
   find("due-label").textContent = entry ? "Termin" : "Erster Termin";
   if (entry) fillForm(entry);
+  filled = values();
   showFields();
   showPreview();
   form.hidden = false;
@@ -213,21 +395,40 @@ function returnToForm(wanted) {
 }
 
 function openForm() {
-  if (form.hidden) showForm(null);
+  if (form.hidden || !typed()) showForm(null, null);
   else returnToForm(null);
 }
 
-async function openChange(id) {
-  if (!form.hidden) {
+// Which click on an entry is the latest, so that a late answer to an earlier
+// one is dropped.
+let asked = 0;
+
+async function openChange(item) {
+  const id = item.ref.entry;
+  asked += 1;
+  const sent = asked;
+  const seen = opening;
+  if (!form.hidden && id === edited?.id) {
+    // another occurrence of the same entry: the fields stay as they are
+    showItem(item);
+    returnToForm(id);
+    return;
+  }
+  if (!form.hidden && typed()) {
     returnToForm(id);
     return;
   }
   try {
     const response = await fetch(`/api/entries/${id}`);
     const entry = response.ok ? await response.json() : null;
-    // Another form may have been opened while this entry was fetched.
-    if (!form.hidden) return;
-    if (entry) showForm(entry);
+    // Another entry may have been clicked or another form opened, or
+    // something typed, while this one was fetched.
+    if (sent !== asked || seen !== opening) return;
+    if (!form.hidden && typed()) {
+      returnToForm(id);
+      return;
+    }
+    if (entry) showForm(entry, item);
     else if (response.status === 404) await sayGone();
     else showProblems(["Der Eintrag lässt sich nicht lesen."]);
   } catch {
@@ -322,9 +523,21 @@ async function load() {
 
 find("first").addEventListener("click", openForm);
 find("new").addEventListener("click", openForm);
-find("close").addEventListener("click", () => {
+function close() {
   form.hidden = true;
+}
+
+once(find("tick"), tick);
+once(find("cancel"), cancel);
+once(find("delete"), remove);
+once(find("close"), close);
+// the form's own submit saves; this only holds back a second click
+once(find("save"), () => {});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing) close();
 });
+// the width of the days, whose height the arranging does not change
+new ResizeObserver(arrangeAll).observe(find("days"));
 form.addEventListener("submit", save);
 form.addEventListener("input", () => {
   showFields();

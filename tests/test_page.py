@@ -7,10 +7,11 @@ import selectors
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Locator, Page, Route, expect
+from playwright.sync_api import FloatRect, Locator, Page, Route, expect
 
 ROOT = Path(__file__).parent.parent
 
@@ -65,6 +66,20 @@ def add(page: Page, kind: str, title: str, first_due: str) -> None:
     page.get_by_role("button", name="Speichern").click()
 
 
+def entry(page: Page, title: str) -> Locator:
+    """The button of an entry, on the planner or in a list under it."""
+    return page.get_by_role("listitem").filter(has_text=title).get_by_role("button")
+
+
+def open_entry(page: Page, title: str) -> None:
+    entry(page, title).first.click()
+    expect(page.locator("#form")).to_be_visible()
+
+
+def panel_button(page: Page, name: str) -> Locator:
+    return page.locator("#form").get_by_role("button", name=name)
+
+
 def test_the_empty_page_leads_to_the_first_entry_and_then_hides_the_button(
     page: Page, program
 ):
@@ -84,9 +99,9 @@ def test_two_entries_are_listed_also_after_a_restart(page: Page, program):
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
     page.get_by_role("button", name="Ersten Eintrag anlegen").click()
-    add(page, "Wartung", "Rauchmelder prüfen", "2027-01-12")
+    add(page, "Wartung", "Rauchmelder prüfen", "2099-01-12")
     page.get_by_role("button", name="Neuer Eintrag").click()
-    add(page, "Prüftermin", "TÜV", "2027-03-31")
+    add(page, "Prüftermin", "TÜV", "2099-03-31")
     expect(page.get_by_role("listitem")).to_have_count(2)
 
     program.stop()
@@ -94,7 +109,7 @@ def test_two_entries_are_listed_also_after_a_restart(page: Page, program):
 
     expect(page.get_by_role("listitem")).to_contain_text(["Rauchmelder prüfen", "TÜV"])
     expect(page.get_by_role("listitem").first).to_contain_text("Wartung")
-    expect(page.get_by_role("listitem").first).to_contain_text("12.01.2027")
+    expect(page.get_by_role("listitem").first).to_contain_text("12.01.2099")
     assert errors == []
 
 
@@ -158,7 +173,7 @@ def test_pressing_the_open_button_again_keeps_what_was_typed(page: Page, program
     expect(page.get_by_label("Name")).to_have_value("Rauchmelder")
 
 
-def test_everything_typed_is_saved_and_the_note_is_listed(
+def test_everything_typed_is_saved_and_the_note_is_in_the_panel(
     page: Page, program, data_file
 ):
     open_form(page, program)
@@ -170,12 +185,14 @@ def test_everything_typed_is_saved_and_the_note_is_listed(
 
     add(page, "Wartung", "Rauchmelder", "2027-01-12")
 
-    expect(page.get_by_role("listitem")).to_contain_text("im Flur")
-    [entry] = json.loads(data_file.read_text())["entries"].values()
-    assert entry["note"] == "im Flur"
-    assert entry["every"] == [3, "weeks"]
-    assert entry["mode"] == "fixed"
-    assert entry["lead_days"] == 5
+    open_entry(page, "Rauchmelder")
+    expect(page.get_by_label("Notiz")).to_be_visible()
+    expect(page.get_by_label("Notiz")).to_have_value("im Flur")
+    [stored] = json.loads(data_file.read_text())["entries"].values()
+    assert stored["note"] == "im Flur"
+    assert stored["every"] == [3, "weeks"]
+    assert stored["mode"] == "fixed"
+    assert stored["lead_days"] == 5
 
 
 def add_fixed(page: Page, program, title: str = "Rauchmelder") -> None:
@@ -190,22 +207,23 @@ def add_fixed(page: Page, program, title: str = "Rauchmelder") -> None:
 
 def test_an_entry_is_ticked_off_and_shows_the_next_date(page: Page, program):
     add_fixed(page, program)
+    open_entry(page, "Rauchmelder")
 
-    page.get_by_role("button", name="Abhaken").click()
+    panel_button(page, "Abhaken").click()
 
     expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+    expect(page.locator("#form")).to_be_hidden()
 
 
 def test_ticking_twice_at_once_ticks_once(page: Page, program):
     add_fixed(page, program)
+    open_entry(page, "Rauchmelder")
     asked = []
     page.on("request", lambda request: asked.append(request.url))
 
     with page.expect_response("**/api/tick"):
         page.evaluate(
-            "const b = [...document.querySelectorAll('li button')]"
-            ".find((b) => b.textContent === 'Abhaken');"
-            "b.click(); b.click();"
+            "const b = document.getElementById('tick'); b.click(); b.click();"
         )
 
     expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
@@ -214,9 +232,10 @@ def test_ticking_twice_at_once_ticks_once(page: Page, program):
 
 def test_a_tick_that_fails_is_said(page: Page, program, data_file):
     add_fixed(page, program)
+    open_entry(page, "Rauchmelder")
     data_file.write_text("{ half")
 
-    page.get_by_role("button", name="Abhaken").click()
+    panel_button(page, "Abhaken").click()
 
     expect(page.get_by_role("alert")).to_contain_text("Nichts wurde geändert")
 
@@ -234,17 +253,24 @@ def test_a_change_shows_the_current_values_and_stores_the_new_ones(
     # A fresh page: the hidden form holds nothing from adding.
     page.reload()
 
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "TÜV")
 
     expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Art")).to_be_visible()
     expect(page.get_by_label("Art")).to_have_value("inspection")
     expect(page.get_by_label("Name")).to_have_value("TÜV")
+    expect(page.get_by_label("Notiz")).to_be_visible()
     expect(page.get_by_label("Notiz")).to_have_value("im Flur")
     label = page.get_by_label("Termin", exact=True)
+    expect(label).to_be_visible()
     expect(label).to_have_value("2099-01-12")
+    expect(page.get_by_label("Wiederholung alle")).to_be_visible()
     expect(page.get_by_label("Wiederholung alle")).to_have_value("3")
+    expect(page.get_by_label("Einheit")).to_be_visible()
     expect(page.get_by_label("Einheit")).to_have_value("weeks")
+    expect(page.get_by_label("Zählweise")).to_be_visible()
     expect(page.get_by_label("Zählweise")).to_have_value("fixed")
+    expect(page.get_by_label("Erinnerung")).to_be_visible()
     expect(page.get_by_label("Erinnerung")).to_have_value("5")
 
     page.get_by_label("Name").fill("Hauptuntersuchung")
@@ -252,8 +278,8 @@ def test_a_change_shows_the_current_values_and_stores_the_new_ones(
 
     expect(page.get_by_role("listitem")).to_contain_text("Hauptuntersuchung")
     expect(page.get_by_label("Name")).to_be_hidden()
-    [entry] = json.loads(data_file.read_text())["entries"].values()
-    assert (entry["title"], entry["note"]) == ("Hauptuntersuchung", "im Flur")
+    [stored] = json.loads(data_file.read_text())["entries"].values()
+    assert (stored["title"], stored["note"]) == ("Hauptuntersuchung", "im Flur")
 
 
 def test_an_open_form_is_not_thrown_away_by_another_action(page: Page, program):
@@ -261,26 +287,33 @@ def test_an_open_form_is_not_thrown_away_by_another_action(page: Page, program):
     page.get_by_role("button", name="Neuer Eintrag").click()
     page.get_by_label("Name").fill("halb getippt")
 
-    page.get_by_role("button", name="Ändern").click()
+    entry(page, "Rauchmelder").click()
 
     expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("halb getippt")
 
-    page.get_by_role("button", name="Schließen").click()
-    page.get_by_role("button", name="Ändern").click()
+    panel_button(page, "Schließen").click()
+    open_entry(page, "Rauchmelder")
     page.get_by_label("Name").fill("halb geändert")
     page.get_by_role("button", name="Neuer Eintrag").click()
 
     expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
-    page.get_by_role("button", name="Ändern").click()
+    entry(page, "Rauchmelder").click()
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
 
-    page.get_by_role("button", name="Abhaken").click()
+    panel_button(page, "Abhaken").click()
 
     expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text("Abgehakt.")
+    # what is ticked is not offered a second time
+    expect(panel_button(page, "Abhaken")).to_be_hidden()
 
-    page.get_by_role("button", name="Speichern").click()
+    panel_button(page, "Speichern").click()
 
     # the form still held the date from before the tick
     expect(page.get_by_role("listitem")).to_contain_text("halb geändert")
@@ -320,19 +353,20 @@ def test_a_form_opened_while_an_entry_is_fetched_is_left_alone(page: Page, progr
         "};"
         "}"
     )
-    page.get_by_role("button", name="Ändern").click()
+    entry(page, "Rauchmelder").click()
     page.get_by_role("button", name="Neuer Eintrag").click()
     page.get_by_label("Name").fill("neu getippt")
 
     held[0].continue_()
     expect(page.locator("body")).to_have_attribute("data-handled", "yes")
 
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("neu getippt")
 
 
 def test_an_entry_is_deleted_after_asking(page: Page, program):
     add_fixed(page, program)
-    delete = page.get_by_role("button", name="Löschen")
+    delete = panel_button(page, "Löschen")
     asked = []
 
     def answer(dialog):
@@ -343,10 +377,12 @@ def test_an_entry_is_deleted_after_asking(page: Page, program):
             dialog.accept()
 
     page.on("dialog", answer)
+    open_entry(page, "Rauchmelder")
     delete.click()
     page.reload()
     expect(page.get_by_role("listitem")).to_have_count(1)
 
+    open_entry(page, "Rauchmelder")
     delete.click()
 
     expect(page.get_by_role("listitem")).to_have_count(0)
@@ -365,12 +401,11 @@ def test_deleting_twice_at_once_deletes_once(page: Page, program):
         dialog.accept()
 
     page.on("dialog", accept)
+    open_entry(page, "Rauchmelder")
 
-    with page.expect_response("**/api/entries/*"):
+    with page.expect_response(lambda r: r.request.method == "DELETE"):
         page.evaluate(
-            "const b = [...document.querySelectorAll('li button')]"
-            ".find((b) => b.textContent === 'Löschen');"
-            "b.click(); b.click();"
+            "const b = document.getElementById('delete'); b.click(); b.click();"
         )
 
     expect(page.get_by_role("listitem")).to_have_count(0)
@@ -381,15 +416,17 @@ def test_deleting_twice_at_once_deletes_once(page: Page, program):
 def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, program):
     add_fixed(page, program)
     page.on("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "Rauchmelder")
     page.get_by_label("Name").fill("halb geändert")
 
-    page.get_by_role("button", name="Löschen").click()
+    panel_button(page, "Löschen").click()
     expect(page.get_by_role("listitem")).to_have_count(0)
-    page.get_by_role("button", name="Speichern").click()
-
-    expect(page.get_by_role("alert")).to_have_text("Den Eintrag gibt es nicht mehr.")
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text(GONE)
+    # there is nothing to save it to
+    expect(panel_button(page, "Speichern")).to_be_hidden()
 
 
 def seed(data_file: Path, titles: list[str]) -> None:
@@ -431,21 +468,24 @@ def double_click(page: Page, control: Locator, redrawn: Callable[[], None]) -> N
 def test_a_double_click_ticks_once(page: Page, program, data_file, titles):
     seed(data_file, titles)
     page.goto(program.start())
+    open_entry(page, "Alpha")
     asked = []
     page.on("request", lambda request: asked.append(request.url))
 
     double_click(
         page,
-        page.get_by_role("button", name="Abhaken").first,
-        lambda: expect(page.get_by_role("listitem").last).to_contain_text("2100"),
+        panel_button(page, "Abhaken"),
+        lambda: expect(page.locator("#form")).to_be_hidden(),
     )
 
     assert len([url for url in asked if url.endswith("/api/tick")]) == 1
+    expect(page.locator("#form")).to_be_hidden()
 
 
 def test_a_double_click_deletes_once(page: Page, program, data_file):
     seed(data_file, ["Alpha", "Gamma"])
     page.goto(program.start())
+    open_entry(page, "Alpha")
     dialogs = []
 
     def accept(dialog):
@@ -456,27 +496,62 @@ def test_a_double_click_deletes_once(page: Page, program, data_file):
 
     double_click(
         page,
-        page.get_by_role("button", name="Löschen").first,
+        panel_button(page, "Löschen"),
         lambda: expect(page.get_by_role("listitem")).to_have_count(1),
     )
 
     assert len(dialogs) == 1
 
 
-def test_a_double_click_on_change_reaches_no_other_row(page: Page, program, data_file):
-    # Enough rows that the opening form puts an earlier row under the pointer.
-    page.set_viewport_size({"width": 1280, "height": 2000})
-    seed(data_file, [f"Job {number:02}" for number in range(1, 29)])
+def second_click(page: Page, control: Locator) -> None:
+    """The second click of a double click, on whatever stands there by now."""
+    box = control.bounding_box()
+    assert box
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+    page.evaluate("0")
+
+
+@pytest.mark.parametrize(
+    "name", ["Abhaken", "Speichern", "Gekündigt", "Löschen", "Schließen"]
+)
+def test_the_second_click_of_a_double_click_presses_nothing_in_the_panel(
+    page: Page, program, data_file, name
+):
+    # a contract has every button the panel knows
+    add_contract(page, program)
+    open_entry(page, "Strom")
+    asked = []
+    page.on("request", lambda request: asked.append(request.method))
+    dialogs = []
+
+    def dismiss(dialog):
+        dialogs.append(dialog)
+        dialog.dismiss()
+
+    page.on("dialog", dismiss)
+
+    second_click(page, panel_button(page, name))
+
+    assert [method for method in asked if method != "GET"] == []
+    assert dialogs == []
+    expect(page.locator("#form")).to_be_visible()
+
+
+def test_the_second_click_of_a_double_click_opens_no_panel(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
     page.goto(program.start())
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
 
-    double_click(
-        page,
-        page.get_by_role("button", name="Ändern").last,
-        lambda: expect(page.get_by_label("Name")).to_be_visible(),
-    )
+    second_click(page, entry(page, "Alpha"))
+    second_click(page, page.locator("#tiles button"))
 
-    expect(page.get_by_label("Name")).to_have_value("Job 28")
-    expect(page.get_by_role("alert")).to_have_count(0)
+    assert asked == []
+    expect(page.locator("#form")).to_be_hidden()
 
 
 GONE = "Den Eintrag gibt es nicht mehr."
@@ -490,7 +565,7 @@ def test_changing_an_entry_deleted_elsewhere_says_so_and_redraws(
     expect(page.get_by_role("listitem")).to_have_count(2)
     seed(data_file, ["Alpha"])
 
-    page.get_by_role("button", name="Ändern").last.click()
+    entry(page, "Gamma").click()
 
     expect(page.get_by_role("alert")).to_have_text(GONE)
     expect(page.get_by_role("listitem")).to_have_count(1)
@@ -502,7 +577,7 @@ def test_saving_an_entry_deleted_elsewhere_says_so_and_redraws(
 ):
     seed(data_file, ["Alpha", "Gamma"])
     page.goto(program.start())
-    page.get_by_role("button", name="Ändern").last.click()
+    open_entry(page, "Gamma")
     page.get_by_label("Name").fill("halb geändert")
     seed(data_file, ["Alpha"])
 
@@ -510,6 +585,7 @@ def test_saving_an_entry_deleted_elsewhere_says_so_and_redraws(
 
     expect(page.get_by_role("alert")).to_have_text(GONE)
     expect(page.get_by_role("listitem")).to_have_count(1)
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
 
 
@@ -531,17 +607,19 @@ def test_a_late_refusal_of_a_save_is_still_shown(page: Page, program, reopened):
 
 def test_a_tick_button_works_again_after_its_write(page: Page, program):
     add_fixed(page, program)
-    page.get_by_role("button", name="Abhaken").click()
+    open_entry(page, "Rauchmelder")
+    panel_button(page, "Abhaken").click()
     expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
 
-    page.get_by_role("button", name="Abhaken").click()
+    open_entry(page, "Rauchmelder")
+    panel_button(page, "Abhaken").click()
 
     expect(page.get_by_role("listitem")).to_contain_text("31.03.2099")
 
 
 def test_a_new_entry_after_a_change_is_added_beside_it(page: Page, program):
     add_fixed(page, program)
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "Rauchmelder")
     page.get_by_label("Name").fill("geändert")
     page.get_by_role("button", name="Speichern").click()
     expect(page.get_by_label("Name")).to_be_hidden()
@@ -552,28 +630,21 @@ def test_a_new_entry_after_a_change_is_added_beside_it(page: Page, program):
     expect(page.get_by_role("listitem")).to_contain_text(["geändert", "zweiter"])
 
 
-def test_the_buttons_of_a_row_stand_apart_and_keep_their_labels_whole(
-    page: Page, program, data_file
+def test_the_buttons_of_the_panel_stand_apart_and_keep_their_labels_whole(
+    page: Page, program
 ):
-    seed(data_file, ["Alpha"])
-    page.goto(program.start())
-    buttons = page.get_by_role("listitem").get_by_role("button")
-    expect(buttons).to_have_count(3)
-    page.set_viewport_size({"width": 1000, "height": 600})
+    add_contract(page, program)
+    open_entry(page, "Strom")
+    buttons = page.locator("#form").get_by_role("button")
+    expect(buttons).to_have_count(5)
     one_line = [box["height"] for b in buttons.all() if (box := b.bounding_box())]
 
-    # from one line of buttons down to one button per line
-    needed = sum(box["width"] for b in buttons.all() if (box := b.bounding_box()))
-    # down to where a single button is wider than the row
+    # down to where the panel is hardly wider than its widest button
     for width in range(150, 700, 10):
-        page.set_viewport_size({"width": width, "height": 600})
+        page.set_viewport_size({"width": width, "height": 900})
         boxes = [box for b in buttons.all() if (box := b.bounding_box())]
         # no label breaks inside its word
         assert [box["height"] for box in boxes] == one_line, width
-        room = page.get_by_role("listitem").evaluate("li => li.clientWidth")
-        # two gaps of 8px between them and 16px behind the group
-        if room >= needed + 32:
-            assert len({box["y"] for box in boxes}) == 1, width
         for left, right in itertools.pairwise(boxes):
             if left["y"] == right["y"]:
                 assert right["x"] - (left["x"] + left["width"]) >= 4, width
@@ -627,6 +698,7 @@ def test_a_passed_deadline_is_called_missed_and_the_next_one_named(page: Page, p
     page.get_by_label("Kündigungsfrist", exact=True).fill("100")
     page.get_by_label("Verlängerung um", exact=True).fill("100")
 
+    expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#preview")).to_have_text(
         "Frist verpasst: 31.12.1999. Nächste Frist: 31.12.2099."
     )
@@ -636,6 +708,7 @@ def test_a_passed_deadline_is_called_missed_and_the_next_one_named(page: Page, p
     expect(rows).to_have_count(2)
     expect(rows.first).to_contain_text("31.12.1999")
     expect(rows.first).to_contain_text("Frist verpasst")
+    expect(rows.first.get_by_text("Frist verpasst", exact=True)).to_be_visible()
     expect(rows.last).to_contain_text("31.12.2099")
     expect(rows.last).not_to_contain_text("Frist verpasst")
 
@@ -684,25 +757,33 @@ def test_a_contract_that_ends_is_stored_without_renewal(page: Page, program, dat
     page.get_by_role("button", name="Speichern").click()
 
     expect(page.get_by_role("listitem")).to_have_count(1)
-    [entry] = json.loads(data_file.read_text())["entries"].values()
-    assert entry["renewal"] is None
-    page.get_by_role("button", name="Ändern").click()
+    [stored] = json.loads(data_file.read_text())["entries"].values()
+    assert stored["renewal"] is None
+    open_entry(page, "Strom")
+    expect(page.get_by_label("Danach")).to_be_visible()
     expect(page.get_by_label("Danach")).to_have_value("no")
 
 
 def test_changing_a_contract_shows_what_it_holds(page: Page, program, data_file):
     add_contract(page, program)
-    page.get_by_role("button", name="Abhaken").click()
+    open_entry(page, "Strom")
+    panel_button(page, "Abhaken").click()
     expect(page.get_by_role("listitem")).to_contain_text("30.09.2100")
 
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "Strom")
 
+    expect(page.get_by_label("Vertragsende")).to_be_visible()
     expect(page.get_by_label("Vertragsende")).to_have_value("2099-12-31")
+    expect(page.get_by_label("Kündigungsfrist", exact=True)).to_be_visible()
     expect(page.get_by_label("Kündigungsfrist", exact=True)).to_have_value("3")
+    expect(page.get_by_label("Frist in")).to_be_visible()
     expect(page.get_by_label("Frist in")).to_have_value("months")
+    expect(page.get_by_label("Verlängerung um", exact=True)).to_be_visible()
     expect(page.get_by_label("Verlängerung um", exact=True)).to_have_value("1")
+    expect(page.get_by_label("Verlängerung in")).to_be_visible()
     expect(page.get_by_label("Verlängerung in")).to_have_value("years")
     # what is ticked is not called missed or upcoming again
+    expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#preview")).to_have_text("Kündigen bis 30.09.2100.")
     page.get_by_label("Name").fill("Gas")
     page.get_by_role("button", name="Speichern").click()
@@ -736,7 +817,7 @@ def test_a_late_preview_does_not_replace_a_newer_one(page: Page, program):
 
 def test_gekuendigt_takes_the_contract_off_after_asking(page: Page, program):
     add_contract(page, program)
-    cancel = page.get_by_role("button", name="Gekündigt")
+    cancel = panel_button(page, "Gekündigt")
     asked = []
 
     def answer(dialog):
@@ -747,10 +828,12 @@ def test_gekuendigt_takes_the_contract_off_after_asking(page: Page, program):
             dialog.accept()
 
     page.on("dialog", answer)
+    open_entry(page, "Strom")
     cancel.click()
     page.reload()
     expect(page.get_by_role("listitem")).to_have_count(1)
 
+    open_entry(page, "Strom")
     cancel.click()
 
     expect(page.get_by_role("listitem")).to_have_count(0)
@@ -771,12 +854,11 @@ def test_gekuendigt_twice_at_once_asks_and_writes_once(page: Page, program):
         dialog.accept()
 
     page.on("dialog", accept)
+    open_entry(page, "Strom")
 
     with page.expect_response("**/cancel"):
         page.evaluate(
-            "const b = [...document.querySelectorAll('li button')]"
-            ".find((b) => b.textContent === 'Gekündigt');"
-            "b.click(); b.click();"
+            "const b = document.getElementById('cancel'); b.click(); b.click();"
         )
 
     expect(page.get_by_role("listitem")).to_have_count(0)
@@ -791,13 +873,18 @@ def test_one_term_is_ticked_while_the_write_of_another_runs(page: Page, program)
     page.get_by_label("Kündigungsfrist", exact=True).fill("100")
     page.get_by_label("Verlängerung um", exact=True).fill("100")
     page.get_by_role("button", name="Speichern").click()
-    buttons = page.get_by_role("button", name="Abhaken")
+    buttons = entry(page, "Strom")
     expect(buttons).to_have_count(2)
     held: list[Route] = []
     page.route("**/api/tick", lambda route: held.append(route))
     buttons.first.click()
+    panel_button(page, "Abhaken").click()
+    buttons.last.click()
+    # the panel now speaks of the other term
+    expect(page.locator("#facts")).to_be_visible()
+    expect(page.locator("#facts")).to_contain_text("31.12.2099")
     with page.expect_request("**/api/tick"):
-        buttons.last.click()
+        panel_button(page, "Abhaken").click()
     page.evaluate("0")
 
     assert len(held) == 2
@@ -807,12 +894,13 @@ def test_cancelling_a_contract_deleted_elsewhere_says_so_and_redraws(
     page: Page, program, data_file
 ):
     add_contract(page, program)
+    open_entry(page, "Strom")
     seed(data_file, ["Alpha"])
     page.on("dialog", lambda dialog: dialog.accept())
-
-    page.get_by_role("button", name="Gekündigt").click()
+    panel_button(page, "Gekündigt").click()
 
     expect(page.get_by_role("alert")).to_have_text(GONE)
+    expect(page.locator("#form")).to_be_hidden()
     expect(page.get_by_role("listitem")).to_contain_text("Alpha")
 
 
@@ -820,7 +908,7 @@ def test_the_change_form_of_a_contract_opens_with_its_fields(page: Page, program
     add_contract(page, program)
     page.reload()
 
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "Strom")
 
     expect(page.get_by_label("Vertragsende")).to_be_visible()
     expect(page.get_by_label("Erster Termin")).to_be_hidden()
@@ -847,33 +935,45 @@ def test_a_contract_with_nothing_open_stays_on_the_page(page: Page, program):
     fill_contract(page, "2099-12-31")
     page.get_by_label("Danach").select_option(value="no")
     page.get_by_role("button", name="Speichern").click()
-    page.get_by_role("button", name="Abhaken").click()
+    open_entry(page, "Strom")
+    panel_button(page, "Abhaken").click()
 
     row = page.get_by_role("listitem")
-    expect(row).to_contain_text("Keine Frist offen")
-    expect(row.get_by_role("button")).to_have_text(["Ändern", "Gekündigt", "Löschen"])
+    expect(row).to_be_visible()
+    # the heading says it, so no row does
+    expect(page.get_by_role("heading", name="Keine Frist offen")).to_be_visible()
+    expect(row).to_contain_text("Strom")
+    expect(row).not_to_contain_text("Keine Frist offen")
     page.reload()
-    page.get_by_role("button", name="Ändern").click()
+    open_entry(page, "Strom")
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Name")).to_have_value("Strom")
+    expect(page.locator("#facts")).to_be_visible()
+    expect(page.locator("#facts")).to_have_text("Kündigungsfrist · Keine Frist offen")
+    for name in ("Speichern", "Gekündigt", "Löschen", "Schließen"):
+        expect(panel_button(page, name)).to_be_visible()
+    expect(panel_button(page, "Abhaken")).to_be_hidden()
 
 
 BROKEN_WORDS = """() => {
     const broken = [];
-    const row = document.querySelector("li");
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        for (const word of node.data.matchAll(/\\S+/g)) {
-            const range = document.createRange();
-            range.setStart(node, word.index);
-            range.setEnd(node, word.index + word[0].length);
-            if (range.getClientRects().length > 1) broken.push(word[0]);
+    for (const control of document.querySelectorAll("button")) {
+        const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of node.data.matchAll(/\\S+/g)) {
+                const range = document.createRange();
+                range.setStart(node, word.index);
+                range.setEnd(node, word.index + word[0].length);
+                const tops = [...range.getClientRects()].map((r) => r.top);
+                if (new Set(tops).size > 1) broken.push(word[0]);
+            }
         }
     }
     return broken;
 }"""
 
 
-def test_no_word_of_a_row_breaks_in_a_narrow_window(page: Page, program):
+def test_no_word_on_a_button_breaks_in_a_narrow_window(page: Page, program):
     add_contract(page, program)
 
     for width in range(320, 700, 5):
@@ -883,9 +983,682 @@ def test_no_word_of_a_row_breaks_in_a_narrow_window(page: Page, program):
 
 def test_a_narrow_window_does_not_scroll_sideways(page: Page, program):
     add_contract(page, program)
-    expect(page.get_by_role("listitem").get_by_role("button")).to_have_count(4)
+    expect(entry(page, "Strom")).to_be_visible()
 
     for width in range(250, 420, 10):
         page.set_viewport_size({"width": width, "height": 600})
         scrolled = page.evaluate("document.documentElement.scrollWidth")
         assert scrolled <= width, width
+    # also with the panel open
+    open_entry(page, "Strom")
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    box = page.locator("#form").bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= width
+
+
+def dated(data_file: Path, *jobs: tuple[str, date]) -> None:
+    """Store one yearly job per (name, date)."""
+    seed(data_file, [title for title, _ in jobs])
+    data = json.loads(data_file.read_text())
+    for stored, (_, due) in zip(data["entries"].values(), jobs, strict=True):
+        stored["due"] = stored["anchor"] = due.isoformat()
+    data_file.write_text(json.dumps(data))
+
+
+def next_month(day: int) -> date:
+    return (date.today().replace(day=1) + timedelta(days=32)).replace(day=day)
+
+
+def box_of(control: Locator) -> FloatRect:
+    box = control.bounding_box()
+    assert box
+    return box
+
+
+def style(control: Locator, name: str) -> str:
+    return control.evaluate(f"(e) => getComputedStyle(e).{name}")
+
+
+def test_the_tiles_show_the_next_four_dates_with_the_countdown_over_the_name(
+    page: Page, program, data_file
+):
+    today = date.today()
+    days = [("fünf", 90), ("eins", 1), ("vier", 70), ("zwei", 2), ("drei", 40)]
+    dated(data_file, *[(name, today + timedelta(days=n)) for name, n in days])
+
+    page.goto(program.start())
+
+    tiles = page.locator("#tiles button")
+    expect(tiles).to_have_count(4)
+    expect(tiles).to_contain_text(["eins", "zwei", "drei", "vier"])
+    for shown in tiles.all():
+        expect(shown).to_be_visible()
+    countdown = tiles.first.get_by_text("morgen")
+    name = tiles.first.get_by_text("eins")
+    expect(countdown).to_be_visible()
+    expect(name).to_be_visible()
+    assert style(countdown, "fontSize") == "24px"
+    assert box_of(countdown)["y"] + box_of(countdown)["height"] <= box_of(name)["y"]
+    boxes = [box_of(tile) for tile in tiles.all()]
+    assert len({box["y"] for box in boxes}) == 1
+    page.set_viewport_size({"width": 800, "height": 700})
+    boxes = [box_of(tile) for tile in tiles.all()]
+    assert len({box["y"] for box in boxes}) == 2
+    assert len({box["x"] for box in boxes}) == 2
+
+
+MONTHS = [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+]
+
+
+def test_the_planner_shows_twelve_months_from_the_current_one(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+
+    page.goto(program.start())
+
+    today = date.today()
+    expected = [
+        f"{MONTHS[(today.month - 1 + n) % 12]} {today.year + (today.month - 1 + n) // 12}"
+        for n in range(12)
+    ]
+    names = page.locator("#planner .month-name")
+    expect(names).to_have_text(expected)
+    days = page.locator("#days span")
+    expect(days).to_have_text([str(day) for day in range(1, 32)])
+    for shown in [*names.all(), *days.all()]:
+        expect(shown).to_be_visible()
+    for width in (1280, 600):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert box_of(page.locator("#days"))["width"] >= 960, width
+    expect(page.locator("#legend")).to_be_visible()
+    expect(page.locator("#legend")).to_contain_text("dringend")
+    expect(page.locator("#legend")).to_contain_text("überfällig")
+
+
+def test_an_entry_marks_only_its_day_and_today_is_a_white_line(
+    page: Page, program, data_file
+):
+    dated(data_file, ("Alpha", next_month(12)))
+
+    page.goto(program.start())
+
+    mark = entry(page, "Alpha").locator(".mark")
+    expect(mark).to_be_visible()
+    expect(mark).to_have_text("12")
+    day = box_of(page.locator("#days span").nth(11))
+    assert abs(box_of(mark)["x"] - day["x"]) <= 1
+    assert abs(box_of(mark)["width"] - day["width"]) <= 1
+    name = entry(page, "Alpha").get_by_text("Alpha")
+    assert box_of(name)["x"] >= box_of(mark)["x"] + box_of(mark)["width"]
+    line = page.locator(".today")
+    expect(line).to_have_count(1)
+    expect(line).to_be_visible()
+    assert style(line, "backgroundColor") == "rgb(255, 255, 255)"
+    today = box_of(page.locator("#days span").nth(date.today().day - 1))
+    assert abs(box_of(line)["x"] - today["x"]) <= 1
+    first = box_of(page.locator("#planner .track").first)
+    assert box_of(line)["y"] >= first["y"] - 1
+    assert (
+        box_of(line)["y"] + box_of(line)["height"] <= first["y"] + first["height"] + 1
+    )
+
+
+OVERDUE, URGENT, MUTED = "rgb(229, 72, 77)", "rgb(242, 179, 61)", "rgb(38, 46, 58)"
+
+
+def test_overdue_is_red_urgent_is_yellow_the_rest_muted_and_nothing_moves(
+    page: Page, program, data_file
+):
+    today = date.today()
+    dated(
+        data_file,
+        ("alt", today - timedelta(days=1)),
+        ("bald", today + timedelta(days=14)),
+        ("später", today + timedelta(days=15)),
+    )
+
+    page.goto(program.start())
+
+    for title, colour in [("alt", OVERDUE), ("bald", URGENT), ("später", MUTED)]:
+        mark = entry(page, title).locator(".mark")
+        expect(mark).to_be_visible()
+        assert style(mark, "backgroundColor") == colour, title
+        tile = page.locator("#tiles button").filter(has_text=title)
+        assert style(tile, "backgroundColor") == colour, title
+    moving = page.evaluate(
+        "[...document.querySelectorAll('*')].filter((e) => {"
+        "const s = getComputedStyle(e);"
+        "return s.animationName !== 'none' || s.transitionDuration !== '0s';"
+        "}).length"
+    )
+    assert moving == 0
+
+
+def test_a_month_with_three_dates_has_a_bold_white_count(
+    page: Page, program, data_file
+):
+    dated(data_file, *[(name, next_month(n)) for name, n in [("a", 2), ("b", 9)]])
+    page.goto(program.start())
+    count = page.locator("#planner .count").nth(1)
+    expect(count).to_be_visible()
+    expect(count).to_have_text("2")
+    plain = (style(count, "color"), style(count, "fontWeight"))
+
+    dated(data_file, *[(name, next_month(n)) for name, n in zip("abc", (2, 9, 16))])
+    page.reload()
+
+    expect(count).to_be_visible()
+    expect(count).to_have_text("3")
+    expect(count).to_be_visible()
+    assert plain == ("rgb(143, 155, 171)", "400")
+    assert (style(count, "color"), style(count, "fontWeight")) == (
+        "rgb(255, 255, 255)",
+        "700",
+    )
+
+
+def overlapping(boxes: list[FloatRect]) -> bool:
+    return any(
+        a["x"] < b["x"] + b["width"]
+        and b["x"] < a["x"] + a["width"]
+        and a["y"] < b["y"] + b["height"]
+        and b["y"] < a["y"] + a["height"]
+        for a, b in itertools.combinations(boxes, 2)
+    )
+
+
+def test_entries_that_would_overlap_stand_in_lines_of_their_own(
+    page: Page, program, data_file
+):
+    long = "Heizung warten und Filter wechseln"
+    dated(
+        data_file,
+        ("erste", next_month(3)),
+        ("zweite", next_month(3)),
+        (long, next_month(5)),
+        ("frei", next_month(20)),
+        ("am Ende des Monats", next_month(28)),
+    )
+
+    page.goto(program.start())
+
+    items = page.locator("#planner li")
+    expect(items).to_have_count(5)
+    for width in (1280, 1900, 800):
+        page.set_viewport_size({"width": width, "height": 900})
+        # the page lays the lines out anew after the size has changed
+        page.evaluate(
+            "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
+        boxes = [box_of(item) for item in items.all()]
+        assert not overlapping(boxes), width
+        assert boxes[0]["y"] != boxes[1]["y"], width
+        # the long name reaches back to day 3 only while the days are narrow
+        if width < 1900:
+            assert len({box["y"] for box in boxes[:3]}) == 3, width
+        # what has room shares the first line
+        assert boxes[3]["y"] == boxes[0]["y"], width
+        track = box_of(page.locator("#planner .track").nth(1))
+        for box in boxes:
+            assert box["x"] >= track["x"] - 1, width
+            assert box["x"] + box["width"] <= track["x"] + track["width"] + 1, width
+            assert box["y"] + box["height"] <= track["y"] + track["height"] + 1, width
+    # near the month's end the name stands left of the day
+    last = entry(page, "am Ende des Monats")
+    name, mark = last.get_by_text("am Ende"), last.locator(".mark")
+    assert box_of(name)["x"] + box_of(name)["width"] <= box_of(mark)["x"]
+    day = box_of(page.locator("#days span").nth(27))
+    assert abs(box_of(mark)["x"] - day["x"]) <= 1
+
+
+@pytest.mark.parametrize("where", ["#planner li button", "#tiles button"])
+def test_a_click_opens_the_panel_with_what_the_entry_holds_and_escape_closes_it(
+    page: Page, program, data_file, where
+):
+    due = next_month(12)
+    dated(data_file, ("Alpha", due))
+    page.goto(program.start())
+
+    page.locator(where).click()
+
+    panel = page.locator("#form")
+    expect(panel).to_be_visible()
+    expect(panel.get_by_role("heading")).to_have_text("Alpha")
+    facts = page.locator("#facts")
+    expect(facts).to_be_visible()
+    expect(facts).to_contain_text("Wartung")
+    expect(facts).to_contain_text(f"in {(due - date.today()).days} Tagen")
+    expect(facts).to_contain_text(due.strftime("%d.%m.%Y"))
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("Alpha")
+    expect(page.get_by_label("Termin", exact=True)).to_be_visible()
+    expect(page.get_by_label("Termin", exact=True)).to_have_value(due.isoformat())
+    for name in ("Abhaken", "Speichern", "Löschen", "Schließen"):
+        expect(panel_button(page, name)).to_be_visible()
+    expect(panel_button(page, "Gekündigt")).to_be_hidden()
+    assert style(panel, "position") == "fixed"
+    assert style(panel, "backgroundColor") == "rgb(255, 255, 255)"
+    box = box_of(panel)
+    assert box["width"] == 330
+    assert box["x"] + box["width"] >= 1280 - 24
+    assert box["y"] <= 24
+
+    page.keyboard.press("Escape")
+
+    expect(panel).to_be_hidden()
+
+
+def test_the_panel_of_a_new_entry_has_no_actions_of_one(page: Page, program):
+    open_form(page, program)
+
+    expect(panel_button(page, "Speichern")).to_be_visible()
+    for name in ("Abhaken", "Gekündigt", "Löschen"):
+        expect(panel_button(page, name)).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(page.locator("#form")).to_be_hidden()
+
+
+def test_a_panel_taller_than_the_window_reaches_its_buttons(page: Page, program):
+    add_contract(page, program)
+    page.set_viewport_size({"width": 1280, "height": 400})
+    open_entry(page, "Strom")
+
+    panel_button(page, "Schließen").click()
+
+    expect(page.locator("#form")).to_be_hidden()
+
+
+def test_an_entry_more_than_twelve_months_ahead_is_seen_and_changed(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    expect(page.locator("#planner li")).to_have_count(0)
+    expect(entry(page, "Alpha")).to_be_visible()
+
+    open_entry(page, "Alpha")
+    page.get_by_label("Name").fill("Beta")
+    panel_button(page, "Speichern").click()
+
+    expect(entry(page, "Beta")).to_be_visible()
+    expect(entry(page, "Beta").get_by_text("01.01.2099")).to_be_visible()
+
+
+LONG_WORDS = ["Haftpflichtversicherungsunterlagen", "Rauchwarnmelderbatterienwechsel"]
+
+
+def test_a_word_too_long_for_its_button_is_cut_not_broken(
+    page: Page, program, data_file
+):
+    soon, far = LONG_WORDS
+    dated(
+        data_file,
+        (soon, date.today() + timedelta(days=3)),
+        (far, date(2099, 1, 1)),
+    )
+    page.goto(program.start())
+    buttons = [
+        page.locator("#tiles button").filter(has_text=soon),
+        page.locator("#tiles button").filter(has_text=far),
+        entry(page, far),
+    ]
+
+    for width in (1280, 901, 420, 375, 250):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.evaluate(BROKEN_WORDS) == [], width
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, width
+        for button, title in zip(buttons, [soon, far, far], strict=True):
+            name, outer = button.locator(".name"), box_of(button)
+            expect(name).to_be_visible()
+            assert box_of(name)["x"] + box_of(name)["width"] <= (
+                outer["x"] + outer["width"] + 1
+            ), width
+            assert style(name, "textOverflow") == "ellipsis", width
+            expect(button).to_have_attribute("title", re.compile(title))
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_an_untouched_panel_gives_way_to_the_entry_clicked(
+    page: Page, program, data_file, new
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    if new:
+        page.get_by_role("button", name="Neuer Eintrag").click()
+    else:
+        open_entry(page, "Alpha")
+
+    entry(page, "Gamma").click()
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+    expect(page.locator("#form").get_by_role("heading")).to_have_text("Gamma")
+    expect(page.get_by_role("alert")).to_be_hidden()
+
+
+def test_what_was_typed_and_is_no_longer_shown_keeps_the_panel(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    page.get_by_label("Art").select_option(label="Kündigungsfrist")
+    page.get_by_label("Vertragsende").fill("2099-12-31")
+    page.get_by_label("Art").select_option(label="Wartung")
+
+    entry(page, "Alpha").click()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    page.get_by_label("Art").select_option(label="Kündigungsfrist")
+    expect(page.get_by_label("Vertragsende")).to_be_visible()
+    expect(page.get_by_label("Vertragsende")).to_have_value("2099-12-31")
+
+
+def held_entries(page: Page) -> list[Route]:
+    held: list[Route] = []
+    page.route("**/api/entries/*", lambda route: held.append(route))
+    return held
+
+
+def test_the_entry_clicked_last_is_the_one_shown(page: Page, program, data_file):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    held = held_entries(page)
+    entry(page, "Alpha").click()
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.evaluate("0")
+
+    with page.expect_response("**/api/entries/*"):
+        held[1].continue_()
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    page.evaluate("new Promise((r) => setTimeout(r, 100))")
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+
+
+def test_typing_while_another_entry_is_fetched_is_not_thrown_away(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    open_entry(page, "Alpha")
+    held = held_entries(page)
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.get_by_label("Name").fill("halb geändert")
+    page.evaluate("0")
+
+    held[0].continue_()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+
+def test_a_late_tick_leaves_the_other_date_of_the_entry_on_the_panel(
+    page: Page, program
+):
+    open_form(page, program)
+    fill_contract(page, "2099-12-31")
+    page.get_by_label("Frist in").select_option(label="Jahre")
+    page.get_by_label("Kündigungsfrist", exact=True).fill("100")
+    page.get_by_label("Verlängerung um", exact=True).fill("100")
+    page.get_by_role("button", name="Speichern").click()
+    terms = entry(page, "Strom")
+    expect(terms).to_have_count(2)
+    held: list[Route] = []
+    page.route("**/api/tick", lambda route: held.append(route))
+    terms.first.click()
+    with page.expect_request("**/api/tick"):
+        panel_button(page, "Abhaken").click()
+    terms.last.click()
+    expect(page.locator("#facts")).to_be_visible()
+    expect(page.locator("#facts")).to_contain_text("31.12.2099")
+    page.evaluate("0")
+
+    held[0].continue_()
+
+    expect(terms).to_have_count(1)
+    expect(page.locator("#form")).to_be_visible()
+    expect(page.locator("#facts")).to_be_visible()
+    expect(page.locator("#facts")).to_contain_text("31.12.2099")
+
+
+def test_the_date_of_an_older_overdue_entry_is_never_cut(
+    page: Page, program, data_file
+):
+    title = "Wartung der gesamten Lüftungsanlage im Keller und auf dem Dach"
+    due = date.today().replace(day=1) - timedelta(days=40)
+    dated(data_file, (title, due))
+    page.goto(program.start())
+    button = page.locator("#planner li button")
+
+    for width in (1280, 600):
+        page.set_viewport_size({"width": width, "height": 800})
+        shown = button.get_by_text(f"({due.strftime('%d.%m.%Y')})")
+        expect(shown).to_be_visible()
+        assert shown.evaluate("(e) => e.scrollWidth <= e.clientWidth"), width
+        outer = box_of(button)
+        assert box_of(shown)["x"] + box_of(shown)["width"] <= (
+            outer["x"] + outer["width"] + 1
+        ), width
+        # the title gives way instead
+        name = button.locator(".name")
+        assert name.evaluate("(e) => e.scrollWidth > e.clientWidth"), width
+
+
+TOPMOST = """([x, y]) => document.elementFromPoint(x, y).className"""
+
+
+def test_the_today_line_covers_neither_a_name_nor_the_kind_strip(
+    page: Page, program, data_file
+):
+    dated(data_file, ("Alpha", date.today()))
+    page.goto(program.start())
+    line = page.locator(".today")
+    expect(line).to_be_visible()
+    # so that a hit test sees it
+    line.evaluate("(e) => e.style.pointerEvents = 'auto'")
+    # and does not stop at the list, which paints nothing between its entries
+    page.evaluate(
+        "for (const e of document.querySelectorAll('.track'))"
+        " e.style.pointerEvents = 'none';"
+        # what paints: the parts of the buttons; laying the lines out rewrites the
+        # style of the items
+        "for (const e of document.querySelectorAll('.track button span'))"
+        " e.style.pointerEvents = 'auto';"
+    )
+    mark = box_of(entry(page, "Alpha").locator(".mark"))
+    middle = mark["y"] + mark["height"] / 2
+
+    assert page.evaluate(TOPMOST, [mark["x"] + 1, middle]) == "mark"
+    # in the gap under the entry nothing is in its way
+    track = box_of(page.locator("#planner .track").first)
+    bottom = track["y"] + track["height"] - 1
+    assert page.evaluate(TOPMOST, [box_of(line)["x"] + 0.5, bottom]) == "today"
+    # opaque, so that the line behind it does not run through the letters
+    text = entry(page, "Alpha").locator(".name")
+    assert style(text, "backgroundColor") == "rgb(32, 39, 50)"
+    name = box_of(text)
+    across = name["x"] + name["width"] / 2
+    line.evaluate(
+        "(e, x) => e.style.left = `${x - e.parentElement.getBoundingClientRect().x}px`",
+        across,
+    )
+    assert page.evaluate(TOPMOST, [across + 0.5, middle]) == "name"
+
+
+def test_the_defaults_of_the_lead_days_can_all_be_read(page: Page, program):
+    open_form(page, program)
+
+    for width in (1280, 320):
+        page.set_viewport_size({"width": width, "height": 800})
+        hint = page.get_by_text("Wartung 7, Prüftermin 28, Kündigungsfrist 42")
+        expect(hint).to_be_visible()
+        assert hint.evaluate("(e) => e.scrollWidth <= e.clientWidth"), width
+
+
+def test_the_lines_of_the_months_reach_across_the_scrolled_planner(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.set_viewport_size({"width": 600, "height": 800})
+    page.goto(program.start())
+    scroller = page.locator("#planner-scroll")
+    expect(scroller).to_be_visible()
+
+    full = scroller.evaluate("(e) => e.scrollWidth")
+
+    assert full > 600
+    for row in page.locator("#planner .row").all():
+        assert box_of(row)["width"] >= full - 1
+
+
+def test_the_entry_clicked_last_is_shown_though_the_first_answers_first(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    held = held_entries(page)
+    entry(page, "Alpha").click()
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.evaluate("0")
+
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    with page.expect_response("**/api/entries/*"):
+        held[1].continue_()
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+
+
+def test_a_new_form_opened_while_an_entry_is_fetched_stays(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    held = held_entries(page)
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Alpha").click()
+    page.get_by_role("button", name="Neuer Eintrag").click()
+
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    page.evaluate("new Promise((r) => setTimeout(r, 100))")
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("")
+
+
+def test_new_entry_over_an_untouched_panel_opens_the_empty_form(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    open_entry(page, "Alpha")
+
+    page.get_by_role("button", name="Neuer Eintrag").click()
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("")
+    expect(page.locator("#form").get_by_role("heading")).to_have_text("Neuer Eintrag")
+    expect(page.get_by_role("alert")).to_be_hidden()
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("action", ["Löschen", "Gekündigt"])
+def test_a_panel_whose_entry_is_gone_offers_no_saving(
+    page: Page, program, data_file, action, elsewhere
+):
+    add_contract(page, program)
+    open_entry(page, "Strom")
+    page.get_by_label("Name").fill("halb geändert")
+    page.on("dialog", lambda dialog: dialog.accept())
+    if elsewhere:
+        seed(data_file, ["Alpha"])
+
+    panel_button(page, action).click()
+
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text(GONE)
+    expect(panel_button(page, "Speichern")).to_be_hidden()
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_be_editable()
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    # the next form saves again
+    panel_button(page, "Schließen").click()
+    # which of the two the wall offers depends on what is left on it
+    page.get_by_role(
+        "button", name=re.compile("Neuer Eintrag|Ersten Eintrag anlegen")
+    ).click()
+    expect(panel_button(page, "Speichern")).to_be_visible()
+
+
+def test_the_today_line_is_seen_through_every_lane_of_the_month(
+    page: Page, program, data_file
+):
+    # two of one day stand in two lanes; the older one shows its date too
+    today = date.today()
+    older = today.replace(day=1) - timedelta(days=40)
+    dated(data_file, ("Alpha", today), ("Beta", today), ("Gamma", older))
+    page.goto(program.start())
+    line = page.locator(".today")
+    expect(line).to_be_visible()
+    # so that a hit test sees it, and not the list between its entries
+    line.evaluate("(e) => e.style.pointerEvents = 'auto'")
+    page.evaluate(
+        "for (const e of document.querySelectorAll('.track'))"
+        " e.style.pointerEvents = 'none';"
+        "for (const e of document.querySelectorAll('.track button span'))"
+        " e.style.pointerEvents = 'auto';"
+    )
+    lanes = page.locator("#planner .lanes").first
+    whole = box_of(lanes)
+    assert box_of(line)["height"] >= whole["height"] - 1
+    rows = lanes.locator("li")
+    expect(rows).to_have_count(3)
+    assert len({box_of(row)["y"] for row in rows.all()}) > 1
+    for row in rows.all():
+        parts = row.locator("button span")
+        for part in parts.all():
+            expect(part).to_be_visible()
+            box = box_of(part)
+            across = box["x"] + box["width"] / 2
+            # the line under this part, as a name reaching over today stands
+            line.evaluate(
+                "(e, x) => e.style.left ="
+                " `${x - e.parentElement.getBoundingClientRect().x}px`",
+                across,
+            )
+            x = box_of(line)["x"] + 0.5
+            top = box_of(row)["y"]
+            text = part.get_attribute("class")
+            # seen above and below it, never painted over it
+            assert page.evaluate(TOPMOST, [x, top + 2]) == "today", text
+            bottom = top + box_of(row)["height"]
+            assert page.evaluate(TOPMOST, [x, bottom - 2]) == "today", text
+            assert page.evaluate(TOPMOST, [x, box["y"] + 1]) == text
+            assert page.evaluate(TOPMOST, [x, box["y"] + box["height"] - 1]) == text
+            # the entry line height of the spec, and the lane gives the line room
+            assert box["height"] == 28, text
+            assert box["y"] - top >= 5, text
+            assert bottom - (box["y"] + box["height"]) >= 5, text

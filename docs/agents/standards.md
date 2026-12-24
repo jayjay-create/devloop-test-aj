@@ -24,3 +24,9 @@ The rules of this project beyond what a tool enforces.
   yields, not by the typed fields.
 - A page test for a text or field the person must see asserts that it is
   visible: a check of its text or value also passes on a hidden element.
+- A date, a count or a default value the page shows is never cut off, at any
+  window width; only free text the person typed may be shortened.
+- A decoration on the page, a line, a strip or a marker, is never drawn over
+  text or over another mark that carries meaning.
+- Where a region of the page scrolls sideways, its rows and their lines span the
+  whole scrollable width.

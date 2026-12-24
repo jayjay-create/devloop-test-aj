@@ -542,3 +542,82 @@ def test_a_date_typed_over_the_one_the_form_showed_is_stored(data_file, clock):
     [after] = items_of(home.change(item["ref"]["entry"], SMOKE_DETECTOR | typed))
 
     assert after["due"] == "2027-03-01"
+
+
+def jobs(home, *dated: tuple[str, str]) -> dict:
+    """Add one job per (name, date) and return the wall."""
+    wall = home.wall()
+    for title, first_due in dated:
+        wall = home.add(SMOKE_DETECTOR | {"title": title, "first_due": first_due})
+    return wall
+
+
+def test_the_tiles_are_the_next_four_dates(data_file, clock):
+    wall = jobs(
+        Household(data_file, clock),
+        ("fünf", "2027-06-01"),
+        ("fern", "2030-01-01"),
+        ("drei", "2027-01-05"),
+        ("alt", "2026-10-01"),
+        ("zwei", "2026-12-25"),
+    )
+
+    tiles = [item["title"] for item in wall.get("tiles", [])]
+
+    assert tiles == ["alt", "zwei", "drei", "fünf"]
+
+
+@pytest.mark.parametrize(
+    ("first_due", "words"),
+    [
+        ("2026-12-24", "heute"),
+        ("2026-12-25", "morgen"),
+        ("2026-12-26", "in 2 Tagen"),
+        ("2026-12-23", "gestern"),
+        ("2026-12-22", "vor 2 Tagen"),
+    ],
+)
+def test_the_countdown_is_said_in_words(data_file, clock, first_due, words):
+    [item] = items_of(jobs(Household(data_file, clock), ("Filter", first_due)))
+
+    assert item.get("countdown") == words
+
+
+def test_a_month_counts_its_dates_and_is_busy_from_three(data_file, clock):
+    wall = jobs(
+        Household(data_file, clock),
+        ("alt", "2026-10-01"),
+        ("a", "2027-01-05"),
+        ("b", "2027-01-06"),
+        ("c", "2027-02-01"),
+        ("d", "2027-02-02"),
+        ("e", "2027-02-03"),
+    )
+
+    counted = [(m.get("count"), m.get("busy")) for m in wall["months"][:4]]
+
+    # "alt" is drawn in December, but its date is not one of December
+    assert counted == [(0, False), (2, False), (3, True), (0, False)]
+
+
+def test_each_date_is_given_its_day_column_and_name(data_file, clock):
+    wall = jobs(
+        Household(data_file, clock),
+        ("alt", "2026-10-17"),
+        ("bald", "2026-12-31"),
+        ("später", "2027-03-09"),
+    )
+
+    placed = [
+        (item["column"], item["day"], item["title"], item.get("earlier"))
+        for month in wall["months"]
+        for item in month["items"]
+    ]
+
+    assert wall.get("today") == 24
+    # what is older than the first row stands at its start, with its date
+    assert placed == [
+        (1, 17, "alt", "(17.10.2026)"),
+        (31, 31, "bald", ""),
+        (9, 9, "später", ""),
+    ]

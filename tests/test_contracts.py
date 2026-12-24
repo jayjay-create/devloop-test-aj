@@ -466,6 +466,8 @@ def test_a_contract_ticked_to_its_end_stays_reachable(home, clock, today):
     assert left["ref"]["entry"] == item["ref"]["entry"]
     assert (left["title"], left["kind_text"]) == ("Strom", "Kündigungsfrist")
     assert left["due_text"] == "Keine Frist offen"
+    # said once: there is no date to count down to
+    assert "countdown" not in left
     assert left["can"] == ["change", "cancel", "delete"]
     # "correct it with change": another end opens a deadline again
     wall = home.change(
