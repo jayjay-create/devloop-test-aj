@@ -45,16 +45,30 @@ function render(wall) {
   find("entries").replaceChildren(...items.map(line));
 }
 
-function open() {
-  form.reset();
-  showError("");
-  form.hidden = false;
+let saving = false;
+
+function openForm() {
+  // What is typed into an open form is never thrown away.
+  if (form.hidden) {
+    form.reset();
+    showError("");
+    form.hidden = false;
+  }
   find("title").focus();
+}
+
+function leadDaysValue(typed) {
+  if (typed === "") return null;
+  return typed === "?" ? typed : Number(typed);
 }
 
 function draft() {
   const fields = new FormData(form);
-  const leadDays = fields.get("lead_days");
+  // A number field reports "" for text it cannot read, as for nothing typed.
+  // Such text goes to the server as text, which refuses it.
+  const leadDays = form.elements.lead_days.validity.badInput
+    ? "?"
+    : fields.get("lead_days");
   return {
     kind: fields.get("kind"),
     title: fields.get("title"),
@@ -62,12 +76,14 @@ function draft() {
     first_due: fields.get("first_due"),
     every: [Number(fields.get("every")), fields.get("unit")],
     mode: fields.get("mode"),
-    lead_days: leadDays === "" ? null : Number(leadDays),
+    lead_days: leadDaysValue(leadDays),
   };
 }
 
 async function save(event) {
   event.preventDefault();
+  if (saving) return;
+  saving = true;
   showError("");
   try {
     const response = await fetch("/api/entries", {
@@ -84,6 +100,8 @@ async function save(event) {
     render(answer);
   } catch {
     showError(NO_ANSWER);
+  } finally {
+    saving = false;
   }
 }
 
@@ -96,8 +114,8 @@ async function load() {
   }
 }
 
-find("first").addEventListener("click", open);
-find("new").addEventListener("click", open);
+find("first").addEventListener("click", openForm);
+find("new").addEventListener("click", openForm);
 find("close").addEventListener("click", () => {
   form.hidden = true;
 });

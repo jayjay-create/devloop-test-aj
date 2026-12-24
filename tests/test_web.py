@@ -183,3 +183,11 @@ def test_an_unknown_path_is_not_found(server, path):
     status, _ = call(server, "GET", path, own_headers(server))
 
     assert status == 404
+
+
+def test_the_page_cannot_be_framed(server):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    connection.request("GET", "/", headers=own_headers(server))
+    policy = connection.getresponse().headers["Content-Security-Policy"]
+
+    assert "frame-ancestors 'none'" in policy

@@ -19,3 +19,8 @@ form {
 li span {
   margin-inline-end: 1rem;
 }
+
+#entries li {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}

@@ -24,6 +24,7 @@ class Invalid(Exception):
 
 UNITS = ("days", "weeks", "months", "years")
 MODES = ("after_completion", "fixed")
+EARLIEST_YEAR = 1900
 
 
 def _is_count(value: object, lowest: int, highest: int) -> bool:
@@ -47,6 +48,8 @@ def _entry_from(draft: dict) -> dict:
         first_due = date.fromisoformat(draft["first_due"])
     except KeyError, TypeError, ValueError:
         raise Invalid("first_due", "Bitte ein Datum eingeben.") from None
+    if first_due.year < EARLIEST_YEAR:
+        raise Invalid("first_due", "Bitte das Jahr vierstellig eingeben, ab 1900.")
     every = draft.get("every")
     if not (
         isinstance(every, list)
@@ -54,7 +57,7 @@ def _entry_from(draft: dict) -> dict:
         and _is_count(every[0], 1, 1000)
         and every[1] in UNITS
     ):
-        raise Invalid("every", "Bitte eine Wiederholung ab 1 eingeben.")
+        raise Invalid("every", "Die Wiederholung braucht 1 bis 1000.")
     try:
         shift(first_due, every[0], every[1])
     except OverflowError, ValueError:
@@ -96,7 +99,10 @@ class Household:
         entry = _entry_from(draft)
         with self._lock:
             data = self._store.load()
-            data["entries"][f"e_{secrets.token_hex(4)}"] = entry
+            entry_id = f"e_{secrets.token_hex(4)}"
+            while entry_id in data["entries"]:
+                entry_id = f"e_{secrets.token_hex(4)}"
+            data["entries"][entry_id] = entry
             self._store.save(data)
         return self.wall()
 

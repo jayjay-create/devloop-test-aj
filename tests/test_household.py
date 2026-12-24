@@ -139,3 +139,25 @@ def test_an_unreadable_data_file_is_never_overwritten(data_file, clock, content)
     assert [problem["code"] for problem in wall["problems"]] == ["data_unreadable"]
     assert items(wall) == []
     assert home.entry("e_1") is None
+
+
+def test_a_year_typed_with_two_digits_is_refused(data_file, clock):
+    with pytest.raises(Invalid) as refused:
+        Household(data_file, clock).add(SMOKE_DETECTOR | {"first_due": "0027-01-03"})
+
+    assert refused.value.field == "first_due"
+    assert not data_file.exists()
+
+
+def test_a_refused_repeat_names_both_limits(data_file, clock):
+    with pytest.raises(Invalid) as refused:
+        Household(data_file, clock).add(SMOKE_DETECTOR | {"every": [1095, "days"]})
+
+    assert "1 bis 1000" in refused.value.message
+
+
+def test_a_data_file_that_cannot_be_read_is_not_taken_for_empty(data_file, clock):
+    data_file.mkdir(parents=True)
+
+    with pytest.raises(Unreadable):
+        Household(data_file, clock).add(SMOKE_DETECTOR)

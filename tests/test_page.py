@@ -1,5 +1,6 @@
 """The page in a real browser against the real server, started as a program."""
 
+import json
 import re
 import selectors
 import subprocess
@@ -114,3 +115,62 @@ def test_an_unreadable_data_file_is_shown(page: Page, program, data_file):
 
     expect(page.get_by_role("alert")).to_contain_text("nicht lesbar")
     expect(page.get_by_role("button", name="Ersten Eintrag anlegen")).to_be_hidden()
+
+
+def open_form(page: Page, program) -> None:
+    page.goto(program.start())
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+
+
+def test_a_lead_that_is_no_number_is_refused_and_not_replaced(page: Page, program):
+    open_form(page, program)
+    page.get_by_label("Erinnerung").press_sequentially("1e")
+
+    add(page, "Wartung", "Rauchmelder", "2027-01-12")
+
+    expect(page.get_by_role("alert")).to_contain_text("0 bis 3650")
+    expect(page.get_by_role("listitem")).to_have_count(0)
+
+
+def test_saving_twice_at_once_creates_one_entry(page: Page, program):
+    open_form(page, program)
+    page.get_by_label("Name").fill("Rauchmelder")
+    page.get_by_label("Erster Termin").fill("2027-01-12")
+
+    with page.expect_response("**/api/entries"):
+        page.evaluate(
+            "const f = document.getElementById('form');"
+            "f.requestSubmit(); f.requestSubmit();"
+        )
+
+    page.reload()
+    expect(page.get_by_role("listitem")).to_have_count(1)
+
+
+def test_pressing_the_open_button_again_keeps_what_was_typed(page: Page, program):
+    open_form(page, program)
+    page.get_by_label("Name").fill("Rauchmelder")
+
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+
+    expect(page.get_by_label("Name")).to_have_value("Rauchmelder")
+
+
+def test_everything_typed_is_saved_and_the_note_is_listed(
+    page: Page, program, data_file
+):
+    open_form(page, program)
+    page.get_by_label("Notiz").fill("im Flur")
+    page.get_by_label("Wiederholung alle").fill("3")
+    page.get_by_label("Einheit").select_option(label="Wochen")
+    page.get_by_label("Zählweise").select_option(label="in festem Rhythmus")
+    page.get_by_label("Erinnerung").fill("5")
+
+    add(page, "Wartung", "Rauchmelder", "2027-01-12")
+
+    expect(page.get_by_role("listitem")).to_contain_text("im Flur")
+    [entry] = json.loads(data_file.read_text())["entries"].values()
+    assert entry["note"] == "im Flur"
+    assert entry["every"] == [3, "weeks"]
+    assert entry["mode"] == "fixed"
+    assert entry["lead_days"] == 5
