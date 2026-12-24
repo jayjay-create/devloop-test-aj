@@ -12,3 +12,6 @@ The rules of this project beyond what a tool enforces.
   second one.
 - No action of the page discards what is typed into an open form, except the one
   that closes it.
+- No write of the tool loses text the user can edit outside of it.
+- A rule the Swift helper enforces has a check on the helper itself, not only on
+  the stand-in.
