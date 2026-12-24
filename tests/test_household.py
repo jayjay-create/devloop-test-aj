@@ -264,10 +264,18 @@ def test_a_next_date_beyond_the_calendar_is_refused(data_file, clock):
     [item] = items_of(home.tick(item["ref"]))
     before = data_file.read_bytes()
 
-    with pytest.raises(Invalid):
+    with pytest.raises(Invalid) as refused:
         home.tick(item["ref"])
 
+    assert "31.12.9999" in refused.value.message
     assert data_file.read_bytes() == before
+
+
+def test_a_repeat_reaching_too_far_names_the_limit(data_file, clock):
+    with pytest.raises(Invalid) as refused:
+        Household(data_file, clock).add(SMOKE_DETECTOR | {"first_due": "9999-12-31"})
+
+    assert "31.12.9999" in refused.value.message
 
 
 @pytest.mark.parametrize(
@@ -275,6 +283,8 @@ def test_a_next_date_beyond_the_calendar_is_refused(data_file, clock):
     [
         {"every": 6},
         {"every": [0, "months"]},
+        {"every": [1, "fortnights"]},
+        {"every": ["1", "months"]},
         {"mode": "whenever"},
         {"anchor": "soon"},
         {"last_done": 3},

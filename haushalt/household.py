@@ -63,7 +63,9 @@ def _entry_from(draft: dict) -> dict:
     try:
         shift(first_due, every[0], every[1])
     except OverflowError, ValueError:
-        raise Invalid("every", "Die Wiederholung reicht zu weit.") from None
+        raise Invalid(
+            "every", "Die Wiederholung reicht über den 31.12.9999 hinaus."
+        ) from None
     mode = draft.get("mode")
     if mode not in plan.MODES:
         raise Invalid("mode", "Bitte die Zählweise wählen.")
@@ -122,9 +124,7 @@ def _next_due(entry: dict, done_on: date) -> date:
         current = date.fromisoformat(entry["due"])
         return next_in_rhythm(anchor, n, unit, max(current, done_on))
     except OverflowError, ValueError:
-        raise Invalid(
-            "ref", "Der nächste Termin läge zu weit in der Zukunft."
-        ) from None
+        raise Invalid("ref", "Der nächste Termin läge nach dem 31.12.9999.") from None
 
 
 UNREADABLE_PROBLEM = {
