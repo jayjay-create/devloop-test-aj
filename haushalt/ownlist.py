@@ -78,6 +78,7 @@ class Seen:
     completed: bool
     completed_on: str | None
     item_id: str | None  # the recorded one, or the one to record; else None
+    notes: str
 
 
 @dataclass(frozen=True)
@@ -117,14 +118,33 @@ def _lines(text: str) -> str:
     return "\n".join(text.splitlines()).strip("\n")
 
 
+def _typed(notes: str, marker: str) -> str:
+    """The notes of an item without the marker line."""
+    return _lines(
+        "\n".join(line for line in notes.splitlines() if line.strip() != marker)
+    )
+
+
+def note_landed(notes: str, rid: str, old: str | None, new: str) -> bool:
+    """Whether the item holds the write that was to turn the note `old` into `new`."""
+    block = f"\n{_typed(notes, MARKER_PREFIX + rid)}\n"
+    old, new = _lines(old or ""), _lines(new)
+
+    def holds(note: str) -> bool:
+        return bool(note) and f"\n{note}\n" in block
+
+    if not new:
+        return not holds(old)
+    # where both stand there, the shorter one may be a part of the longer
+    return holds(new) and (not holds(old) or old in new)
+
+
 def _notes(current: str, written: str | None, note: str, marker: str) -> str:
     """The notes to write: the new note, all the user typed, the marker last.
 
     `written` is the note the tool wrote last, None where that is not known.
     """
-    text = _lines(
-        "\n".join(line for line in current.splitlines() if line.strip() != marker)
-    )
+    text = _typed(current, marker)
     note = _lines(note)
     written = None if written is None else _lines(written)
     if written != note:
@@ -194,6 +214,7 @@ class OwnList:
                         item["completed"],
                         item["completed_on"],
                         item["id"] if known else None,
+                        item["notes"],
                     )
                 )
         duplicates = frozenset(rid for rid, items in found.items() if len(items) > 1)
@@ -239,8 +260,9 @@ class OwnList:
         match op:
             case Create(content=content) | Update(content=content):
                 changed: dict[str, object] = {"due": content.due}
-                # a title the user edited stays while the tool's own does
-                if record.title != content.title:
+                # A title the user edited stays while the tool's own does. Where
+                # the written one is not known, the item's may be the user's.
+                if record.title is not None and record.title != content.title:
                     changed["title"] = content.title
                 notes = _notes(item["notes"], record.note, content.note, marker)
                 if notes != item["notes"]:

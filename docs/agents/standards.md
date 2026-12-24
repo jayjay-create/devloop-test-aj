@@ -30,3 +30,10 @@ The rules of this project beyond what a tool enforces.
   text or over another mark that carries meaning.
 - Where a region of the page scrolls sideways, its rows and their lines span the
   whole scrollable width.
+- What is saved before an outside write holds no identifier and no remembered
+  value of an object that write replaces: after a crash at any point the next run
+  finds the new one.
+- A guard against something that changes between reading and writing has a test
+  that makes the change in between.
+- A message about something that keeps the tool from doing its work says what the
+  person does about it.

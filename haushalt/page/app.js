@@ -21,6 +21,12 @@ function showProblems(texts) {
   find("problems").hidden = texts.length === 0;
 }
 
+// Only a data file that cannot be read leaves nothing to show; what keeps
+// Reminders from being reached does not.
+function unreadable(wall) {
+  return wall.problems.some((problem) => problem.code === "data_unreadable");
+}
+
 function showError(text) {
   find("error").textContent = text;
   find("error").hidden = text === "";
@@ -253,7 +259,7 @@ function tick() {
 
 function render(wall) {
   showProblems(wall.problems.map((problem) => problem.text));
-  const usable = wall.problems.length === 0;
+  const usable = !unreadable(wall);
   find("first").hidden = !(usable && wall.empty);
   find("new").hidden = !(usable && !wall.empty);
   find("board").hidden = !(usable && !wall.empty);
@@ -437,10 +443,12 @@ async function openChange(item) {
 }
 
 // The entry asked for is not there: draw the wall as it is now and say so,
-// unless the wall itself names a problem.
+// unless the wall cannot be read at all.
 async function sayGone() {
   const wall = await load();
-  if (wall?.problems.length === 0) showProblems([GONE]);
+  if (wall && !unreadable(wall)) {
+    showProblems([...wall.problems.map((problem) => problem.text), GONE]);
+  }
 }
 
 // What a number field holds: null for nothing typed. A number field reports ""

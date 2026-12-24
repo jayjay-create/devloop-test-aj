@@ -81,7 +81,15 @@ def test_a_created_reminder_carries_the_marker_twice_and_is_read_back(
     assert item["notes"] == f"Keller\n{MARKER}"
     listing = own.fetch(tool, {"r_1": kept})
     assert listing.seen == [
-        Seen("r_1", "Filter wechseln", "2027-01-05T09:00", False, None, item_id)
+        Seen(
+            "r_1",
+            "Filter wechseln",
+            "2027-01-05T09:00",
+            False,
+            None,
+            item_id,
+            f"Keller\n{MARKER}",
+        )
     ]
     assert listing.duplicates == frozenset()
 
@@ -228,7 +236,8 @@ def test_creating_again_after_a_crash_makes_no_second_reminder(bridge, own, tool
     [result] = own.apply(tool, {"r_1": NEW}, [Create("r_1", CONTENT)])
     assert (result.outcome, result.item_id) == ("done", first.item_id)
     [item] = bridge.lists[tool]["items"].values()
-    assert item["title"] == "Neu"
+    # which title the tool wrote is not known, so this one may be the user's
+    assert item["title"] == "Alt"
 
 
 def written(bridge, tool):

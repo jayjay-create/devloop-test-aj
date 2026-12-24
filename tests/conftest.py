@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time
 
 import pytest
 
@@ -6,9 +6,13 @@ import pytest
 class FixedClock:
     def __init__(self, today: date) -> None:
         self.day = today
+        self.time = time(8, 0)
 
     def today(self) -> date:
         return self.day
+
+    def now(self) -> datetime:
+        return datetime.combine(self.day, self.time)
 
 
 @pytest.fixture

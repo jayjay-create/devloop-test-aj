@@ -7,7 +7,18 @@ from datetime import date
 from pathlib import Path
 
 from haushalt.dates import deadline
-from haushalt.plan import CONTRACT, KIND_TEXTS, MODES, UNITS
+from haushalt.plan import (
+    CONTRACT,
+    KIND_TEXTS,
+    MAX_LEAD_DAYS,
+    MODES,
+    STATES,
+    UNITS,
+)
+
+
+class NotSaved(OSError):
+    """The data file cannot be written."""
 
 
 class Unreadable(Exception):
@@ -53,6 +64,29 @@ def _check_contract(entry: dict) -> None:
         deadline(date.fromisoformat(text), notice)
 
 
+def _check_ledger(data: dict) -> None:
+    """The list and the reminders, as a run wrote them."""
+    texts = [data["list"].get("id"), data["list"].get("title")]
+    for record in data["reminders"].values():
+        if record["state"] not in STATES:
+            raise ValueError("unknown state of a reminder")
+        fields = (
+            "entry",
+            "key",
+            "item_id",
+            "title",
+            "note",
+            "missing_since",
+        )
+        texts += [record[field] for field in fields]
+        pending = record["pending"]
+        if pending is not None:
+            names = ("title", "note", "due", "held_title", "held_due")
+            texts += [pending[name] for name in names]
+    if not all(text is None or isinstance(text, str) for text in texts):
+        raise TypeError("the ledger holds text or nothing")
+
+
 def _check(data: object) -> dict:
     """Raise unless `data` has the form this version wrote."""
     if not isinstance(data, dict) or data.get("schema") != 1:
@@ -66,16 +100,23 @@ def _check(data: object) -> dict:
             _check_contract(entry)
         else:
             _check_repeat(entry)
+        lead = entry["lead_days"]
+        if type(lead) is not int or not 0 <= lead <= MAX_LEAD_DAYS:
+            raise ValueError("unknown lead of the reminder")
         number = entry.get("round", 0)
         if type(number) is not int or number < 0:
             raise ValueError("unknown number of the occurrence")
+    _check_ledger(data)
     return data
+
+
+LIST_TITLE = "Haushalt (Tool)"
 
 
 def _empty() -> dict:
     return {
         "schema": 1,
-        "list": {"id": None, "title": "Haushalt (Tool)"},
+        "list": {"id": None, "title": LIST_TITLE},
         "entries": {},
         "reminders": {},
     }
@@ -102,14 +143,26 @@ class Store:
             raise Unreadable(str(self._path)) from error
 
     def save(self, data: dict) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+        self._write(data, self._path)
+
+    def probe(self, data: dict) -> None:
+        """Raise where `save` would fail; the data file is not touched."""
+        beside = self._path.with_name(f"{self._path.name}.probe")
+        self._write(data, beside)
+        beside.unlink(missing_ok=True)
+
+    def _write(self, data: dict, target: Path) -> None:
         try:
-            with os.fdopen(handle, "w", encoding="utf-8") as file:
-                json.dump(data, file, ensure_ascii=False, indent=2)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, self._path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temporary = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as file:
+                    json.dump(data, file, ensure_ascii=False, indent=2)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(temporary, target)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+        except OSError as error:
+            raise NotSaved(str(self._path)) from error

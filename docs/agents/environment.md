@@ -36,8 +36,25 @@ where the version of Playwright changed. Restart a running server.
 ## Apple Reminders
 
 The tool reaches Reminders through the Swift helper `helper/reminders.swift`,
-on the Mac only; it needs `swiftc` (Command Line Tools or Xcode). The running
-server does not use it yet, and nothing builds it except its own test:
+on the Mac only; it needs `swiftc` (Command Line Tools or Xcode). The server
+uses it only when started with `--helper <built helper>`; without that option no
+reminder is written and the page says nothing about Reminders. With it, the same
+process also brings the list "Haushalt (Tool)" up to date: at start, after every
+write of the page and every five minutes. What Reminders refuses is logged with
+its code and message on stderr of the server.
+
+No install script builds the helper yet. By hand, from the project directory
+(these three commands have not been run by the run that wrote them):
+
+    mkdir -p ~/"Library/Application Support/Haushalt" && swiftc -o ~/"Library/Application Support/Haushalt/reminders" helper/reminders.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker helper/Info.plist
+    echo '{"op":"request_access"}' | ~/"Library/Application Support/Haushalt/reminders"
+    python3 -m haushalt --helper ~/"Library/Application Support/Haushalt/reminders"
+
+The second one makes macOS ask for access, which a person has to confirm; the
+server itself never asks. With `--helper`, a data file named by `--data` writes
+to the real Reminders too, into a list of its own with the same name.
+
+The helper has its own test, which the tests of the tool do not run:
 
     HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
 
@@ -49,6 +66,7 @@ removes a list, so delete them in Reminders afterwards.
 ## Installed outside the project
 
 - Chromium for the tests of the page: `uv run playwright install chromium`, lands in `~/Library/Caches/ms-playwright`
+- The built Reminders helper, where it was built as under "Apple Reminders": `~/Library/Application Support/Haushalt/reminders`
 
 ## Language
 
