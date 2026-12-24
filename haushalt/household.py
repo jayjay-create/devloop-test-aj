@@ -311,6 +311,15 @@ NOT_SAVED_PROBLEM = (
         "Erinnerungen abgeglichen."
     ),
 )
+COPY_PROBLEM = (
+    "copy_failed",
+    (
+        "Die Kopie in iCloud Drive ist fehlgeschlagen. Deine Änderungen sind auf "
+        "diesem Mac gespeichert. Melde dich in den Systemeinstellungen bei iCloud "
+        "an, schalte dort iCloud Drive ein und prüfe den freien Speicherplatz. Die "
+        "Kopie wird dann nachgeholt."
+    ),
+)
 WARNING_TEXTS = {
     "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
     "beiden wird geändert. Lösche die Kopie in Erinnerungen.",
@@ -447,13 +456,14 @@ class Household:
         clock: Clock,
         reminders: OwnList | None = None,
         helper: Path | None = None,
+        icloud: Path | None = None,
     ) -> None:
         self._data = data
         # only named in what the page says
         self._helper = helper
         # a list made whose id could not be saved yet
         self._new_list: str | None = None
-        self._store = Store(data)
+        self._store = Store(data, icloud)
         self._clock = clock
         self._reminders = reminders
         self._lock = threading.Lock()
@@ -464,7 +474,12 @@ class Household:
         self.wake = threading.Event()
 
     def run(self) -> None:
-        """Bring the tool's list in Reminders up to date. Never raises."""
+        """Bring the tool's list in Reminders up to date. Never raises.
+
+        A copy that failed is tried again first.
+        """
+        if self._store.copy_failed:
+            self.copy()
         if self._reminders is None:
             return
         with self._running:
@@ -480,6 +495,17 @@ class Household:
             except Exception:
                 logging.getLogger(__name__).exception("the run failed")
                 self._problems = [_problem(FAILED_PROBLEM)]
+
+    def copy(self) -> None:
+        """Copy the data that is there to iCloud Drive. Never raises."""
+        with self._lock:
+            try:
+                # A file that cannot be read must not replace a good copy.
+                self._store.load()
+            except Unreadable:
+                return
+            if self._data.exists():
+                self._store.copy()
 
     def _bridge_problem(self, error: BridgeError) -> dict:
         """Log what Reminders answered, and say what it means on the page."""
@@ -618,6 +644,8 @@ class Household:
             entries = self._store.load()["entries"]
             unreadable = False
             problems = [dict(problem) for problem in self._problems]
+            if self._store.copy_failed:
+                problems.append(_problem(COPY_PROBLEM))
         except Unreadable:
             entries = {}
             unreadable = True

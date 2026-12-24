@@ -1,6 +1,7 @@
 """The data file: one JSON document, replaced atomically."""
 
 import json
+import logging
 import os
 import tempfile
 from datetime import date
@@ -125,9 +126,26 @@ def _empty() -> dict:
     }
 
 
+def _replace(target: Path, content: bytes) -> None:
+    """Put `content` there in one step, by way of a file beside it."""
+    handle, temporary = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 class Store:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, icloud: Path | None = None) -> None:
         self._path = path
+        # the root of iCloud Drive; without one there is no copy
+        self._icloud = icloud
+        self.copy_failed = False
 
     def load(self) -> dict:
         try:
@@ -147,6 +165,26 @@ class Store:
 
     def save(self, data: dict) -> None:
         self._write(data, self._path)
+        self.copy()
+
+    def copy(self) -> None:
+        """Copy the data file to the folder `Haushalt` in iCloud Drive.
+
+        Never raises: the data is saved, whatever becomes of the copy.
+        """
+        if self._icloud is None:
+            return
+        try:
+            held = self._path.read_bytes()
+            folder = self._icloud / "Haushalt"
+            # without parents: a missing iCloud Drive is not created
+            folder.mkdir(exist_ok=True)
+            _replace(folder / self._path.name, held)
+        except OSError:
+            logging.getLogger(__name__).exception("the copy failed")
+            self.copy_failed = True
+        else:
+            self.copy_failed = False
 
     def probe(self, data: dict) -> None:
         """Raise where `save` would fail; the data file is not touched."""
@@ -157,15 +195,7 @@ class Store:
     def _write(self, data: dict, target: Path) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            handle, temporary = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
-            try:
-                with os.fdopen(handle, "w", encoding="utf-8") as file:
-                    json.dump(data, file, ensure_ascii=False, indent=2)
-                    file.flush()
-                    os.fsync(file.fileno())
-                os.replace(temporary, target)
-            except BaseException:
-                Path(temporary).unlink(missing_ok=True)
-                raise
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+            _replace(target, text.encode("utf-8"))
         except OSError as error:
             raise NotSaved(str(self._path)) from error

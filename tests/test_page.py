@@ -29,13 +29,16 @@ ROOT = Path(__file__).parent.parent
 
 
 class Program:
-    def __init__(self, data_file: Path) -> None:
+    def __init__(self, data_file: Path | None) -> None:
+        # None: the program's own default, so HOME has to be a test's
         self.data_file = data_file
         self.run = ["-m", "haushalt"]
         self.process: subprocess.Popen | None = None
 
     def start(self, *options: str) -> str:
-        command = [sys.executable, *self.run, "--data", str(self.data_file)]
+        command = [sys.executable, *self.run]
+        if self.data_file is not None:
+            command += ["--data", str(self.data_file)]
         self.process = subprocess.Popen(
             [*command, "--port", "0", *options],
             cwd=ROOT,
@@ -1752,6 +1755,57 @@ def test_started_with_a_helper_the_server_runs_it_and_says_what_it_answers(
 
     expect(page.locator("#problems")).to_be_visible()
     expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
+
+
+def test_a_copy_that_fails_is_said_on_the_page_and_the_entry_is_kept(
+    page: Page, program, tmp_path
+):
+    page.goto(program.start("--icloud", str(tmp_path / "no iCloud Drive")))
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+
+    add(page, "Wartung", "Rauchmelder", "2027-01-12")
+
+    expect(page.locator("#problems")).to_be_visible()
+    expect(page.locator("#problems")).to_contain_text("Kopie in iCloud Drive")
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    assert not (tmp_path / "no iCloud Drive").exists()
+
+
+def drive_of(home: Path) -> Path:
+    """Where macOS keeps iCloud Drive, under a test's own HOME."""
+    root = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    root.mkdir(parents=True)
+    return root
+
+
+def test_the_server_copies_the_own_data_file_to_icloud_drive_at_start(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    drive = drive_of(tmp_path)
+    data = tmp_path / "Library" / "Application Support" / "Haushalt" / "data.json"
+    Household(data, SystemClock()).add(job("Filter", date.today()))
+    program = Program(None)
+    try:
+        program.start()
+    finally:
+        program.stop()
+
+    assert (drive / "Haushalt" / "data.json").read_bytes() == data.read_bytes()
+
+
+def test_a_server_on_another_data_file_leaves_icloud_drive_alone(
+    page: Page, program, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    drive = drive_of(tmp_path)
+    page.goto(program.start())
+    page.get_by_role("button", name="Ersten Eintrag anlegen").click()
+
+    add(page, "Wartung", "Rauchmelder", "2027-01-12")
+
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    assert list(drive.iterdir()) == []
 
 
 @contextmanager
