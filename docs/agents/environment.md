@@ -97,7 +97,7 @@ every test a temporary `HOME`, so that none reaches the real iCloud Drive.
 With `--helper`, a data file named by `--data` writes to the real Reminders too,
 into a list of its own with the same name.
 
-The helper has its own test, which the tests of the tool do not run:
+The helper's test against Reminders is one the tests of the tool do not run:
 
     HAUSHALT_MAC_TEST=1 uv run pytest -rs tests/test_helper_mac.py
 
