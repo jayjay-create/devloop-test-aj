@@ -1,6 +1,7 @@
 """Calendar arithmetic on plain dates."""
 
 import calendar
+from collections.abc import Iterator
 from datetime import date, timedelta
 
 
@@ -31,6 +32,39 @@ def next_in_rhythm(anchor: date, n: int, unit: str, after: date) -> date:
     while (day := shift(anchor, k * n, unit)) <= after:
         k += 1
     return day
+
+
+def term_ends(contract_end: date, renewal: list | None) -> Iterator[date]:
+    """The end of each term of a contract, the first one first.
+
+    Every end is counted from the contract end. Without a renewal there is one
+    term; with one, the terms stop where the calendar does.
+    """
+    yield contract_end
+    if renewal is None:
+        return
+    n, unit = renewal
+    k = 1
+    while True:
+        try:
+            end = shift(contract_end, k * n, unit)
+        except OverflowError, ValueError:
+            return
+        yield end
+        k += 1
+
+
+def in_base_units(period: list) -> list:
+    """A period in days or months, so that one said in two ways compares equal."""
+    n, unit = period
+    factor, base = {"weeks": (7, "days"), "years": (12, "months")}.get(unit, (1, unit))
+    return [n * factor, base]
+
+
+def deadline(term_end: date, notice: list) -> date:
+    """The last day on which the term ending on `term_end` can be cancelled."""
+    n, unit = notice
+    return shift(term_end, -n, unit)
 
 
 def _shift_months(day: date, months: int) -> date:

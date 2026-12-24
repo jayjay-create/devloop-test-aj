@@ -18,3 +18,9 @@ The rules of this project beyond what a tool enforces.
 - No write of the tool loses text the user can edit outside of it.
 - A rule the Swift helper enforces has a check on the helper itself, not only on
   the stand-in.
+- A stored entry the person has not ended stays reachable from the page, also
+  when none of its dates is open, so it can be changed or deleted.
+- Whether a change to an entry altered its dates is decided by the dates it
+  yields, not by the typed fields.
+- A page test for a text or field the person must see asserts that it is
+  visible: a check of its text or value also passes on a hidden element.

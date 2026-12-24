@@ -71,10 +71,19 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tick": household.tick,
         }
         action = routes.get(self.path)
-        if action is None:
+        if action is not None:
+            self._write(lambda: action(json.loads(self._body())))
+            return
+        entry_id = self._entry_id()
+        if entry_id is None or not entry_id.endswith("/cancel"):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
-        self._write(lambda: action(json.loads(self._body())))
+
+        def cancel() -> dict:
+            self._body()  # read it, though it says nothing
+            return household.cancel(entry_id.removesuffix("/cancel"))
+
+        self._write(cancel)
 
     def do_PUT(self) -> None:
         household = self.server.household

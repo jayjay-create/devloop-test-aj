@@ -6,11 +6,51 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from haushalt.plan import KIND_TEXTS, MODES, UNITS
+from haushalt.dates import deadline
+from haushalt.plan import CONTRACT, KIND_TEXTS, MODES, UNITS
 
 
 class Unreadable(Exception):
     """The data file is there but cannot be understood. Nothing may replace it."""
+
+
+def _check_period(period: list, lowest: int) -> None:
+    n, unit = period
+    if type(n) is not int or n < lowest or unit not in UNITS:
+        raise ValueError("unknown period")
+
+
+def _check_repeat(entry: dict) -> None:
+    date.fromisoformat(entry["due"])
+    _check_period(entry["every"], 1)
+    if entry["mode"] not in MODES:
+        raise ValueError("unknown way of counting")
+    date.fromisoformat(entry["anchor"])
+    if entry["last_done"] is not None:
+        date.fromisoformat(entry["last_done"])
+    if entry.get("ticked_to") is not None:
+        date.fromisoformat(entry["ticked_to"])
+
+
+def _check_contract(entry: dict) -> None:
+    notice = entry["notice"]
+    _check_period(notice, 0)
+    if entry["renewal"] is not None:
+        _check_period(entry["renewal"], 1)
+    date.fromisoformat(entry["watch_from"])
+    for text in (entry["decided_end"], entry["ended"]):
+        if text is not None:
+            date.fromisoformat(text)
+    if not isinstance(entry["missed_ends"], list):
+        raise TypeError("missed_ends must be a list")
+    frozen = entry.get("missed_deadlines", {})
+    if not isinstance(frozen, dict):
+        raise TypeError("missed_deadlines must be an object")
+    for text in frozen.values():
+        date.fromisoformat(text)
+    # A deadline that cannot be computed would break every later read.
+    for text in [entry["contract_end"], *entry["missed_ends"]]:
+        deadline(date.fromisoformat(text), notice)
 
 
 def _check(data: object) -> dict:
@@ -22,20 +62,13 @@ def _check(data: object) -> dict:
             raise ValueError("unknown kind")
         if not isinstance(entry["title"], str) or not isinstance(entry["note"], str):
             raise TypeError("title and note must be text")
-        date.fromisoformat(entry["due"])
-        n, unit = entry["every"]
-        if type(n) is not int or n < 1 or unit not in UNITS:
-            raise ValueError("unknown repeat")
-        if entry["mode"] not in MODES:
-            raise ValueError("unknown way of counting")
-        date.fromisoformat(entry["anchor"])
-        if entry["last_done"] is not None:
-            date.fromisoformat(entry["last_done"])
+        if entry["kind"] == CONTRACT:
+            _check_contract(entry)
+        else:
+            _check_repeat(entry)
         number = entry.get("round", 0)
         if type(number) is not int or number < 0:
             raise ValueError("unknown number of the occurrence")
-        if entry.get("ticked_to") is not None:
-            date.fromisoformat(entry["ticked_to"])
     return data
 
 
@@ -62,6 +95,7 @@ class Store:
             ValueError,
             KeyError,
             TypeError,
+            OverflowError,
             AttributeError,
             RecursionError,
         ) as error:

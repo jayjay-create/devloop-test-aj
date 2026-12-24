@@ -33,7 +33,8 @@ function line(item) {
   for (const text of parts.filter(Boolean)) {
     const part = document.createElement("span");
     part.textContent = text;
-    row.append(part);
+    // the space is where a narrow row breaks, instead of inside a word
+    row.append(part, " ");
   }
   const actions = document.createElement("span");
   actions.className = "actions";
@@ -42,6 +43,9 @@ function line(item) {
   }
   if (item.can.includes("change")) {
     actions.append(button("Ändern", () => openChange(item.ref.entry)));
+  }
+  if (item.can.includes("cancel")) {
+    actions.append(button("Gekündigt", () => cancel(item)));
   }
   if (item.can.includes("delete")) {
     actions.append(button("Löschen", () => remove(item)));
@@ -80,6 +84,7 @@ async function write(key, method, url, body) {
   try {
     const { response, answer } = await send(method, url, body);
     if (response.ok) render(answer);
+    else if (response.status === 404) await sayGone();
     else showProblems([answer.error]);
   } catch {
     showProblems([NO_ANSWER]);
@@ -95,8 +100,17 @@ function remove(item) {
   write(key, "DELETE", `/api/entries/${item.ref.entry}`);
 }
 
+function cancel(item) {
+  const key = `cancel ${item.ref.entry}`;
+  if (busy.has(key)) return;
+  const question = `„${item.title}“ ist gekündigt? Der Eintrag endet damit.`;
+  if (!confirm(question)) return;
+  write(key, "POST", `/api/entries/${item.ref.entry}/cancel`, {});
+}
+
 function tick(ref) {
-  write(`tick ${ref.entry}`, "POST", "/api/tick", ref);
+  // Each occurrence has its own button: a contract can show several.
+  write(`tick ${ref.entry} ${ref.key}`, "POST", "/api/tick", ref);
 }
 
 function render(wall) {
@@ -107,6 +121,7 @@ function render(wall) {
   const items = [
     ...wall.months.flatMap((month) => month.items),
     ...wall.beyond,
+    ...wall.undated,
   ];
   find("entries").replaceChildren(...items.map(line));
 }
@@ -130,6 +145,8 @@ function showForm(entry) {
   find("form-title").textContent = entry ? "Eintrag ändern" : "Neuer Eintrag";
   find("due-label").textContent = entry ? "Termin" : "Erster Termin";
   if (entry) fillForm(entry);
+  showFields();
+  showPreview();
   form.hidden = false;
   find("title").focus();
 }
@@ -139,10 +156,53 @@ function fillForm(entry) {
   fields.kind.value = entry.kind;
   fields.title.value = entry.title;
   fields.note.value = entry.note;
+  fields.lead_days.value = entry.lead_days;
+  if (entry.kind === "cancellation") {
+    fields.contract_end.value = entry.contract_end;
+    [fields.notice.value, fields.notice_unit.value] = entry.notice;
+    fields.renews.value = entry.renewal ? "yes" : "no";
+    if (entry.renewal) {
+      [fields.renewal.value, fields.renewal_unit.value] = entry.renewal;
+    }
+    return;
+  }
   fields.first_due.value = entry.due;
   [fields.every.value, fields.unit.value] = entry.every;
   fields.mode.value = entry.mode;
-  fields.lead_days.value = entry.lead_days;
+}
+
+function showFields() {
+  const contract = form.elements.kind.value === "cancellation";
+  find("repeat-fields").hidden = contract;
+  find("contract-fields").hidden = !contract;
+  find("renewal-fields").hidden = form.elements.renews.value === "no";
+}
+
+// Which request for a preview is the latest, so that a late answer to an
+// earlier one is dropped.
+let previewed = 0;
+
+// The deadline of a contract as typed, before it is saved. What cannot be
+// computed shows nothing; saving says why.
+async function showPreview() {
+  previewed += 1;
+  const sent = previewed;
+  const preview = find("preview");
+  // What stands there is about other values than the ones asked for now.
+  preview.hidden = true;
+  let text = "";
+  if (form.elements.kind.value === "cancellation") {
+    try {
+      const body = { ...draft(), id: edited?.id };
+      const { response, answer } = await send("POST", "/api/preview", body);
+      if (response.ok) text = answer.text;
+    } catch {
+      // nothing to show
+    }
+  }
+  if (sent !== previewed) return;
+  preview.textContent = text;
+  preview.hidden = text === "";
 }
 
 // What is typed into an open form is never thrown away: asking for another
@@ -182,26 +242,39 @@ async function sayGone() {
   if (wall?.problems.length === 0) showProblems([GONE]);
 }
 
-function leadDaysValue(typed) {
-  if (typed === "") return null;
-  return typed === "?" ? typed : Number(typed);
+// What a number field holds: null for nothing typed. A number field reports ""
+// also for text it cannot read; such text goes to the server as text, which
+// refuses it.
+function typedNumber(name) {
+  const field = form.elements[name];
+  if (field.validity.badInput) return "?";
+  return field.value === "" ? null : Number(field.value);
 }
 
 function draft() {
   const fields = new FormData(form);
-  // A number field reports "" for text it cannot read, as for nothing typed.
-  // Such text goes to the server as text, which refuses it.
-  const leadDays = form.elements.lead_days.validity.badInput
-    ? "?"
-    : fields.get("lead_days");
-  return {
+  const common = {
     kind: fields.get("kind"),
     title: fields.get("title"),
     note: fields.get("note"),
+    lead_days: typedNumber("lead_days"),
+  };
+  if (common.kind === "cancellation") {
+    return {
+      ...common,
+      contract_end: fields.get("contract_end"),
+      notice: [typedNumber("notice"), fields.get("notice_unit")],
+      renewal:
+        fields.get("renews") === "no"
+          ? null
+          : [typedNumber("renewal"), fields.get("renewal_unit")],
+    };
+  }
+  return {
+    ...common,
     first_due: fields.get("first_due"),
     every: [Number(fields.get("every")), fields.get("unit")],
     mode: fields.get("mode"),
-    lead_days: leadDaysValue(leadDays),
   };
 }
 
@@ -253,4 +326,8 @@ find("close").addEventListener("click", () => {
   form.hidden = true;
 });
 form.addEventListener("submit", save);
+form.addEventListener("input", () => {
+  showFields();
+  showPreview();
+});
 load();
