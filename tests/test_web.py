@@ -215,3 +215,39 @@ def test_a_tick_without_an_occurrence_is_refused(server):
     status, answer = call(server, "POST", "/api/tick", own_headers(server), {})
 
     assert (status, answer["field"]) == (400, "ref")
+
+
+def test_a_change_answers_with_the_new_values(server):
+    item = add(server)
+    path = f"/api/entries/{item['ref']['entry']}"
+    draft = SMOKE_DETECTOR | {"title": "Filter"}
+
+    status, wall = call(server, "PUT", path, own_headers(server), draft)
+
+    assert status == 200
+    assert [i["title"] for month in wall["months"] for i in month["items"]] == [
+        "Filter"
+    ]
+    _, entry = call(server, "GET", path, own_headers(server))
+    assert entry["title"] == "Filter"
+
+
+def test_a_change_of_an_entry_that_is_gone_is_not_found(server):
+    status, answer = call(
+        server, "PUT", "/api/entries/e_none", own_headers(server), SMOKE_DETECTOR
+    )
+
+    assert (status, answer) == (404, {"error": "Den Eintrag gibt es nicht mehr."})
+
+
+@pytest.mark.parametrize("header", ["Content-Type", "X-Haushalt", "Origin"])
+def test_a_change_from_elsewhere_is_refused(server, data_file, header):
+    path = f"/api/entries/{add(server)['ref']['entry']}"
+    before = data_file.read_bytes()
+    headers = own_headers(server)
+    del headers[header]
+
+    status, _ = call(server, "PUT", path, headers, SMOKE_DETECTOR | {"title": "fremd"})
+
+    assert status == 403
+    assert data_file.read_bytes() == before

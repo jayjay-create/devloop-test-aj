@@ -6,7 +6,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from haushalt.household import Household, Invalid
+from haushalt.household import Gone, Household, Invalid
 from haushalt.store import Unreadable
 
 # A page of another origin cannot set this header without a preflight, which
@@ -49,8 +49,8 @@ class _Handler(BaseHTTPRequestHandler):
         household = self.server.household
         if self.path == "/api/wall":
             self._json(HTTPStatus.OK, household.wall())
-        elif self.path.startswith("/api/entries/"):
-            entry = household.entry(self.path.removeprefix("/api/entries/"))
+        elif (entry_id := self._entry_id()) is not None:
+            entry = household.entry(entry_id)
             if entry is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
             else:
@@ -76,6 +76,22 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._write(lambda: action(json.loads(self._body())))
 
+    def do_PUT(self) -> None:
+        if not self._may_write():
+            return
+        entry_id = self._entry_id()
+        if entry_id is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        household = self.server.household
+        self._write(lambda: household.change(entry_id, json.loads(self._body())))
+
+    def _entry_id(self) -> str | None:
+        prefix = "/api/entries/"
+        if not self.path.startswith(prefix):
+            return None
+        return self.path.removeprefix(prefix)
+
     def _may_write(self) -> bool:
         if (
             self.headers.get_content_type() == "application/json"
@@ -93,6 +109,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(
                 HTTPStatus.BAD_REQUEST,
                 {"field": invalid.field, "error": invalid.message},
+            )
+        except Gone:
+            self._json(
+                HTTPStatus.NOT_FOUND, {"error": "Den Eintrag gibt es nicht mehr."}
             )
         except ValueError, RecursionError:
             self.send_error(HTTPStatus.BAD_REQUEST)

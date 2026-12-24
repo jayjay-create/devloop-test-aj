@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 from drafts import CAR_INSPECTION, SMOKE_DETECTOR
 
-from haushalt.household import Household, Invalid
+from haushalt.household import Gone, Household, Invalid
 from haushalt.store import Unreadable
 
 
@@ -297,3 +297,123 @@ def test_a_schedule_that_cannot_be_read_is_never_overwritten(data_file, clock, f
         home.tick(item["ref"])
 
     assert data_file.read_bytes() == before
+
+
+def stored(home, item) -> dict:
+    entry = home.entry(item["ref"]["entry"])
+    assert entry is not None
+    return entry
+
+
+def test_a_change_stores_the_new_values(data_file, clock):
+    home = Household(data_file, clock)
+    item = add(home)
+
+    wall = home.change(
+        item["ref"]["entry"], CAR_INSPECTION | {"note": "Werkstatt", "lead_days": 5}
+    )
+
+    [after] = items(wall)
+    assert (after["title"], after["due"]) == ("TÜV", "2027-03-31")
+    entry = stored(home, item)
+    assert entry["kind"] == "inspection"
+    assert entry["note"] == "Werkstatt"
+    assert entry["every"] == [2, "years"]
+    assert entry["mode"] == "fixed"
+    assert entry["lead_days"] == 5
+    assert entry["anchor"] == "2027-03-31"
+
+
+def test_a_change_of_the_name_keeps_the_rhythm_and_the_last_completion(
+    data_file, clock
+):
+    home = Household(data_file, clock)
+    first = {"mode": "fixed", "first_due": "2027-01-30", "every": [1, "months"]}
+    item = add(home, **first)
+    [item] = items(home.tick(item["ref"]))  # 28.02., a month end
+
+    [item] = items(
+        home.change(
+            item["ref"]["entry"],
+            SMOKE_DETECTOR | first | {"title": "neu", "first_due": item["due"]},
+        )
+    )
+
+    assert stored(home, item)["last_done"] == "2026-12-24"
+    [after] = items(home.tick(item["ref"]))
+    assert after["due"] == "2027-03-30"
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        ({"first_due": "2027-08-05"}, "2027-09-05"),
+        # counted from the date in the form, a month end, not from the old anchor
+        ({"first_due": "2027-02-28", "every": [2, "months"]}, "2027-04-30"),
+    ],
+)
+def test_a_changed_schedule_counts_from_the_date_in_the_form(
+    data_file, clock, changed, expected
+):
+    home = Household(data_file, clock)
+    first = {"mode": "fixed", "first_due": "2027-01-30", "every": [1, "months"]}
+    item = add(home, **first)
+    home.tick(item["ref"])  # due 2027-02-28, anchor 2027-01-30
+
+    [item] = items(home.change(item["ref"]["entry"], SMOKE_DETECTOR | first | changed))
+    [after] = items(home.tick(item["ref"]))
+
+    assert after["due"] == expected
+
+
+def test_a_change_to_a_fixed_rhythm_counts_from_the_current_date(data_file, clock):
+    home = Household(data_file, clock)
+    item = add(home)
+    clock.day = date(2027, 1, 20)
+    [item] = items(home.tick(item["ref"]))  # due 2027-07-20
+
+    [item] = items(
+        home.change(
+            item["ref"]["entry"],
+            SMOKE_DETECTOR | {"mode": "fixed", "first_due": item["due"]},
+        )
+    )
+    [after] = items(home.tick(item["ref"]))
+
+    assert after["due"] == "2028-01-20"
+
+
+def test_a_form_opened_before_a_tick_does_not_take_the_tick_back(data_file, clock):
+    home = Household(data_file, clock)
+    item = add(home)
+    home.tick(item["ref"])  # due 2027-06-24
+
+    wall = home.change(
+        item["ref"]["entry"],
+        SMOKE_DETECTOR | {"title": "neu", "seen_due": "2027-01-12"},
+    )
+
+    assert [(after["title"], after["due"]) for after in items(wall)] == [
+        ("neu", "2027-06-24")
+    ]
+
+
+@pytest.mark.parametrize("change", [{"title": " "}, {"first_due": "0027-01-03"}])
+def test_an_invalid_change_is_refused_and_nothing_is_saved(data_file, clock, change):
+    home = Household(data_file, clock)
+    item = add(home)
+    before = data_file.read_bytes()
+
+    with pytest.raises(Invalid):
+        home.change(item["ref"]["entry"], SMOKE_DETECTOR | change)
+
+    assert data_file.read_bytes() == before
+
+
+def test_a_change_of_an_entry_that_is_gone_is_said(data_file, clock):
+    home = Household(data_file, clock)
+
+    with pytest.raises(Gone):
+        home.change("e_none", SMOKE_DETECTOR)
+
+    assert not data_file.exists()

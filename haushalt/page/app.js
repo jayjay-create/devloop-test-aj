@@ -37,6 +37,9 @@ function line(item) {
   if (item.can.includes("tick")) {
     row.append(button("Abhaken", () => tick(item.ref)));
   }
+  if (item.can.includes("change")) {
+    row.append(button("Ändern", () => openChange(item.ref.entry)));
+  }
   return row;
 }
 
@@ -88,14 +91,65 @@ function render(wall) {
 
 let saving = false;
 
-function openForm() {
-  // What is typed into an open form is never thrown away.
-  if (form.hidden) {
-    form.reset();
-    showError("");
-    form.hidden = false;
-  }
+const FINISH_FIRST =
+  "Bitte zuerst das offene Formular speichern oder schließen.";
+
+// The entry the open form changes, as it was read; null: the form adds one.
+let edited = null;
+// Which opening of the form is on screen, so that a late answer leaves the
+// next one alone.
+let opening = 0;
+
+function showForm(entry) {
+  opening += 1;
+  edited = entry;
+  form.reset();
+  showError("");
+  find("form-title").textContent = entry ? "Eintrag ändern" : "Neuer Eintrag";
+  find("due-label").textContent = entry ? "Termin" : "Erster Termin";
+  if (entry) fillForm(entry);
+  form.hidden = false;
   find("title").focus();
+}
+
+function fillForm(entry) {
+  const fields = form.elements;
+  fields.kind.value = entry.kind;
+  fields.title.value = entry.title;
+  fields.note.value = entry.note;
+  fields.first_due.value = entry.due;
+  [fields.every.value, fields.unit.value] = entry.every;
+  fields.mode.value = entry.mode;
+  fields.lead_days.value = entry.lead_days;
+}
+
+// What is typed into an open form is never thrown away: asking for another
+// one only leads back to it.
+function returnToForm(wanted) {
+  if (wanted !== (edited?.id ?? null)) showError(FINISH_FIRST);
+  find("title").focus();
+}
+
+function openForm() {
+  if (form.hidden) showForm(null);
+  else returnToForm(null);
+}
+
+async function openChange(id) {
+  if (!form.hidden) {
+    returnToForm(id);
+    return;
+  }
+  try {
+    const response = await fetch(`/api/entries/${id}`);
+    const entry = response.ok ? await response.json() : null;
+    // Another form may have been opened while this entry was fetched.
+    if (!form.hidden) return;
+    if (entry) showForm(entry);
+    else showProblems(["Der Eintrag lässt sich nicht lesen."]);
+  } catch {
+    showProblems([NO_ANSWER]);
+  }
 }
 
 function leadDaysValue(typed) {
@@ -126,21 +180,29 @@ async function save(event) {
   if (saving) return;
   saving = true;
   showError("");
+  const sent = opening;
+  const [method, url, body] = edited
+    ? ["PUT", `/api/entries/${edited.id}`, { ...draft(), seen_due: edited.due }]
+    : ["POST", "/api/entries", draft()];
+  const say = (text) => {
+    if (sent === opening) showError(text);
+    else showProblems([text]);
+  };
   try {
-    const response = await fetch("/api/entries", {
-      method: "POST",
+    const response = await fetch(url, {
+      method,
       headers: WRITE_HEADERS,
-      body: JSON.stringify(draft()),
+      body: JSON.stringify(body),
     });
     const answer = await response.json();
     if (!response.ok) {
-      showError(answer.error);
+      say(answer.error);
       return;
     }
-    form.hidden = true;
+    if (sent === opening) form.hidden = true;
     render(answer);
   } catch {
-    showError(NO_ANSWER);
+    say(NO_ANSWER);
   } finally {
     saving = false;
   }

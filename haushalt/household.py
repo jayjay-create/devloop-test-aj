@@ -25,6 +25,10 @@ class Invalid(Exception):
 EARLIEST_YEAR = 1900
 
 
+class Gone(Exception):
+    """The entry a write names is not there."""
+
+
 def _is_count(value: object, lowest: int, highest: int) -> bool:
     return type(value) is int and lowest <= value <= highest
 
@@ -124,6 +128,26 @@ class Household:
             while entry_id in data["entries"]:
                 entry_id = f"e_{secrets.token_hex(4)}"
             data["entries"][entry_id] = entry
+            self._store.save(data)
+        return self.wall()
+
+    def change(self, entry_id: str, draft: dict) -> dict:
+        entry = _entry_from(draft)
+        with self._lock:
+            data = self._store.load()
+            old = data["entries"].get(entry_id)
+            if old is None:
+                raise Gone(entry_id)
+            typed = entry["due"]
+            # A date the form only carried along does not undo a later tick.
+            if typed == draft.get("seen_due"):
+                typed = old["due"]
+            schedule = ("every", "mode")
+            same = typed == old["due"] and all(entry[k] == old[k] for k in schedule)
+            entry["anchor"] = old["anchor"] if same else typed
+            entry["due"] = typed
+            entry["last_done"] = old["last_done"]
+            data["entries"][entry_id] = {**old, **entry}
             self._store.save(data)
         return self.wall()
 

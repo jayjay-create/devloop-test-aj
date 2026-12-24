@@ -217,3 +217,97 @@ def test_a_tick_that_fails_is_said(page: Page, program, data_file):
     page.get_by_role("button", name="Abhaken").click()
 
     expect(page.get_by_role("alert")).to_contain_text("Nichts wurde geändert")
+
+
+def test_a_change_shows_the_current_values_and_stores_the_new_ones(
+    page: Page, program, data_file
+):
+    open_form(page, program)
+    page.get_by_label("Notiz").fill("im Flur")
+    page.get_by_label("Wiederholung alle").fill("3")
+    page.get_by_label("Einheit").select_option(label="Wochen")
+    page.get_by_label("Zählweise").select_option(label="in festem Rhythmus")
+    page.get_by_label("Erinnerung").fill("5")
+    add(page, "Prüftermin", "TÜV", "2099-01-12")
+
+    page.get_by_role("button", name="Ändern").click()
+
+    expect(page.get_by_label("Art")).to_have_value("inspection")
+    expect(page.get_by_label("Name")).to_have_value("TÜV")
+    expect(page.get_by_label("Notiz")).to_have_value("im Flur")
+    expect(page.get_by_label("Termin")).to_have_value("2099-01-12")
+    expect(page.get_by_label("Wiederholung alle")).to_have_value("3")
+    expect(page.get_by_label("Einheit")).to_have_value("weeks")
+    expect(page.get_by_label("Zählweise")).to_have_value("fixed")
+    expect(page.get_by_label("Erinnerung")).to_have_value("5")
+
+    page.get_by_label("Name").fill("Hauptuntersuchung")
+    page.get_by_role("button", name="Speichern").click()
+
+    expect(page.get_by_role("listitem")).to_contain_text("Hauptuntersuchung")
+    expect(page.get_by_label("Name")).to_be_hidden()
+    [entry] = json.loads(data_file.read_text())["entries"].values()
+    assert (entry["title"], entry["note"]) == ("Hauptuntersuchung", "im Flur")
+
+
+def test_an_open_form_is_not_thrown_away_by_another_action(page: Page, program):
+    add_fixed(page, program)
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    page.get_by_label("Name").fill("halb getippt")
+
+    page.get_by_role("button", name="Ändern").click()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    expect(page.get_by_label("Name")).to_have_value("halb getippt")
+
+    page.get_by_role("button", name="Schließen").click()
+    page.get_by_role("button", name="Ändern").click()
+    page.get_by_label("Name").fill("halb geändert")
+    page.get_by_role("button", name="Neuer Eintrag").click()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    page.get_by_role("button", name="Ändern").click()
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+    page.get_by_role("button", name="Abhaken").click()
+
+    expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+    page.get_by_role("button", name="Speichern").click()
+
+    # the form still held the date from before the tick
+    expect(page.get_by_role("listitem")).to_contain_text("halb geändert")
+    expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+
+
+def test_a_late_answer_to_a_save_leaves_a_newly_opened_form_alone(page: Page, program):
+    add_fixed(page, program)
+    held = []
+    page.route("**/api/entries", lambda route: held.append(route))
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    add(page, "Wartung", "zweiter", "2099-02-01")
+    page.get_by_role("button", name="Schließen").click()
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    page.get_by_label("Name").fill("dritter")
+
+    held[0].continue_()
+
+    expect(page.get_by_role("listitem")).to_have_count(2)
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("dritter")
+
+
+def test_a_form_opened_while_an_entry_is_fetched_is_left_alone(page: Page, program):
+    add_fixed(page, program)
+    held = []
+    page.route("**/api/entries/*", lambda route: held.append(route))
+    page.get_by_role("button", name="Ändern").click()
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    page.get_by_label("Name").fill("neu getippt")
+
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    page.wait_for_timeout(200)
+
+    expect(page.get_by_label("Name")).to_have_value("neu getippt")
