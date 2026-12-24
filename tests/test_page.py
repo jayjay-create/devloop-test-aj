@@ -229,9 +229,12 @@ def test_a_change_shows_the_current_values_and_stores_the_new_ones(
     page.get_by_label("Zählweise").select_option(label="in festem Rhythmus")
     page.get_by_label("Erinnerung").fill("5")
     add(page, "Prüftermin", "TÜV", "2099-01-12")
+    # A fresh page: the hidden form holds nothing from adding.
+    page.reload()
 
     page.get_by_role("button", name="Ändern").click()
 
+    expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Art")).to_have_value("inspection")
     expect(page.get_by_label("Name")).to_have_value("TÜV")
     expect(page.get_by_label("Notiz")).to_have_value("im Flur")
@@ -341,7 +344,8 @@ def test_deleting_twice_at_once_deletes_once(page: Page, program):
     add_fixed(page, program)
     asked = []
     page.on("request", lambda request: asked.append(request.method))
-    page.on("dialog", lambda dialog: dialog.accept())
+    dialogs = []
+    page.on("dialog", lambda dialog: (dialogs.append(dialog), dialog.accept()))
 
     with page.expect_response("**/api/entries/*"):
         page.evaluate(
@@ -352,6 +356,7 @@ def test_deleting_twice_at_once_deletes_once(page: Page, program):
 
     expect(page.get_by_role("listitem")).to_have_count(0)
     assert asked.count("DELETE") == 1
+    assert len(dialogs) == 1
 
 
 def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, program):
