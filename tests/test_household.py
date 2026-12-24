@@ -1,0 +1,78 @@
+from drafts import CAR_INSPECTION, SMOKE_DETECTOR
+
+from haushalt.household import Household
+
+
+def items(wall):
+    return [item for month in wall["months"] for item in month["items"]] + wall["beyond"]
+
+
+def test_a_maintenance_job_is_on_the_wall_after_a_restart(data_file, clock):
+    Household(data_file, clock).add(SMOKE_DETECTOR)
+
+    wall = Household(data_file, clock).wall()
+
+    [item] = items(wall)
+    assert item["kind"] == "maintenance"
+    assert item["title"] == "Rauchmelder prüfen"
+    assert item["note"] == "Flur und Schlafzimmer"
+    assert item["due"] == "2027-01-12"
+    stored = Household(data_file, clock).entry(item["ref"]["entry"])
+    assert stored["every"] == [6, "months"]
+    assert stored["mode"] == "after_completion"
+    assert stored["lead_days"] == 7
+
+
+def test_an_inspection_date_carries_its_own_kind(data_file, clock):
+    Household(data_file, clock).add(CAR_INSPECTION)
+
+    [item] = items(Household(data_file, clock).wall())
+
+    assert item["kind"] == "inspection"
+    assert item["kind_text"] == "Prüftermin"
+    assert item["title"] == "TÜV"
+    assert item["due"] == "2027-03-31"
+    assert item["due_text"] == "31.03.2027"
+    stored = Household(data_file, clock).entry(item["ref"]["entry"])
+    assert stored["lead_days"] == 28
+
+
+def test_the_wall_has_twelve_months_and_keeps_what_lies_outside(data_file, clock):
+    home = Household(data_file, clock)
+    for title, first_due in [
+        ("alt", "2026-10-01"),
+        ("bald", "2027-01-07"),
+        ("später", "2027-01-08"),
+        ("fern", "2027-12-01"),
+    ]:
+        home.add(SMOKE_DETECTOR | {"title": title, "first_due": first_due})
+
+    wall = home.wall()
+
+    assert wall["empty"] is False
+    assert [month["label"] for month in wall["months"]][:2] == [
+        "Dezember 2026",
+        "Januar 2027",
+    ]
+    assert len(wall["months"]) == 12
+    tones = {
+        month["label"]: [(item["title"], item["tone"]) for item in month["items"]]
+        for month in wall["months"]
+        if month["items"]
+    }
+    assert tones == {
+        "Dezember 2026": [("alt", "overdue")],
+        "Januar 2027": [("bald", "soon"), ("später", "later")],
+    }
+    assert [item["title"] for item in wall["beyond"]] == ["fern"]
+
+
+def test_preview_names_the_dates_and_saves_nothing(data_file, clock):
+    preview = Household(data_file, clock).preview(SMOKE_DETECTOR)
+
+    assert preview == {
+        "due": "2027-01-12",
+        "due_text": "12.01.2027",
+        "next": "2027-07-12",
+    }
+    assert not data_file.exists()

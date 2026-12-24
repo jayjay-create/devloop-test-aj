@@ -1,0 +1,17 @@
+SMOKE_DETECTOR = {
+    "kind": "maintenance",
+    "title": "Rauchmelder prüfen",
+    "note": "Flur und Schlafzimmer",
+    "first_due": "2027-01-12",
+    "every": [6, "months"],
+    "mode": "after_completion",
+}
+
+CAR_INSPECTION = {
+    "kind": "inspection",
+    "title": "TÜV",
+    "note": "",
+    "first_due": "2027-03-31",
+    "every": [2, "years"],
+    "mode": "fixed",
+}
