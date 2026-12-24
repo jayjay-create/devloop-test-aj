@@ -1,8 +1,9 @@
 from datetime import date
+from itertools import islice
 
 import pytest
 
-from haushalt.dates import next_in_rhythm, shift
+from haushalt.dates import deadline, next_in_rhythm, shift, term_ends
 
 
 @pytest.mark.parametrize(
@@ -53,3 +54,40 @@ def test_a_fixed_rhythm_takes_the_first_date_after_a_day(
     anchor, n, unit, after, expected
 ):
     assert next_in_rhythm(anchor, n, unit, after) == expected
+
+
+@pytest.mark.parametrize(
+    ("contract_end", "renewal", "expected"),
+    [
+        (
+            date(2027, 12, 31),
+            [12, "months"],
+            [date(2027, 12, 31), date(2028, 12, 31), date(2029, 12, 31)],
+        ),
+        # counted from the contract end: February does not pull later ends back
+        (
+            date(2027, 1, 30),
+            [1, "months"],
+            [date(2027, 1, 30), date(2027, 2, 28), date(2027, 3, 30)],
+        ),
+        # no renewal: one term only
+        (date(2027, 12, 31), None, [date(2027, 12, 31)]),
+        # the calendar ends, and so do the terms
+        (date(9998, 6, 30), [1, "years"], [date(9998, 6, 30), date(9999, 6, 30)]),
+    ],
+)
+def test_the_term_ends_of_a_contract(contract_end, renewal, expected):
+    assert list(islice(term_ends(contract_end, renewal), 3)) == expected
+
+
+@pytest.mark.parametrize(
+    ("term_end", "notice", "expected"),
+    [
+        (date(2027, 12, 31), [3, "months"], date(2027, 9, 30)),
+        (date(2027, 6, 30), [3, "months"], date(2027, 3, 31)),
+        (date(2027, 12, 15), [2, "weeks"], date(2027, 12, 1)),
+        (date(2027, 12, 15), [0, "days"], date(2027, 12, 15)),
+    ],
+)
+def test_the_deadline_is_the_term_end_minus_the_notice(term_end, notice, expected):
+    assert deadline(term_end, notice) == expected

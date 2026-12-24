@@ -4,7 +4,7 @@ import socketserver
 import threading
 
 import pytest
-from drafts import SMOKE_DETECTOR, items_of
+from drafts import ELECTRICITY, SMOKE_DETECTOR, items_of
 
 from haushalt.household import Household
 from haushalt.web import create_server
@@ -267,6 +267,43 @@ def test_a_delete_from_elsewhere_is_refused(server, data_file, header):
     del headers[header]
 
     status, _ = call(server, "DELETE", path, headers)
+
+    assert status == 403
+    assert data_file.read_bytes() == before
+
+
+def add_contract(server) -> str:
+    """Add a contract and return the path that cancels it."""
+    _, wall = call(server, "POST", "/api/entries", own_headers(server), ELECTRICITY)
+    [item] = items_of(wall)
+    return f"/api/entries/{item['ref']['entry']}/cancel"
+
+
+def test_gekuendigt_answers_without_the_contract(server):
+    path = add_contract(server)
+
+    status, wall = call(server, "POST", path, own_headers(server), {})
+
+    assert status == 200
+    assert items_of(wall) == []
+
+
+def test_a_job_cannot_be_cancelled(server):
+    path = f"/api/entries/{add(server)['ref']['entry']}/cancel"
+
+    status, answer = call(server, "POST", path, own_headers(server), {})
+
+    assert (status, answer["field"]) == (400, "ref")
+
+
+@pytest.mark.parametrize("header", ["Content-Type", "X-Haushalt", "Origin"])
+def test_a_cancellation_from_elsewhere_is_refused(server, data_file, header):
+    path = add_contract(server)
+    before = data_file.read_bytes()
+    headers = own_headers(server)
+    del headers[header]
+
+    status, _ = call(server, "POST", path, headers, {})
 
     assert status == 403
     assert data_file.read_bytes() == before

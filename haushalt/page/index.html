@@ -20,6 +20,7 @@
 			<select id="kind" name="kind">
 				<option value="maintenance">Wartung</option>
 				<option value="inspection">Prüftermin</option>
+				<option value="cancellation">Kündigungsfrist</option>
 			</select>
 
 			<label for="title">Name</label>
@@ -28,25 +29,61 @@
 			<label for="note">Notiz</label>
 			<textarea id="note" name="note"></textarea>
 
-			<label id="due-label" for="first_due">Erster Termin</label>
-			<input id="first_due" name="first_due" type="date" />
+			<div id="repeat-fields" class="fields">
+				<label id="due-label" for="first_due">Erster Termin</label>
+				<input id="first_due" name="first_due" type="date" />
 
-			<label for="every">Wiederholung alle</label>
-			<span>
-				<input id="every" name="every" type="number" min="1" value="1" />
-				<select name="unit" aria-label="Einheit">
-					<option value="days">Tage</option>
-					<option value="weeks">Wochen</option>
-					<option value="months">Monate</option>
-					<option value="years" selected>Jahre</option>
+				<label for="every">Wiederholung alle</label>
+				<span>
+					<input id="every" name="every" type="number" min="1" value="1" />
+					<select name="unit" aria-label="Einheit">
+						<option value="days">Tage</option>
+						<option value="weeks">Wochen</option>
+						<option value="months">Monate</option>
+						<option value="years" selected>Jahre</option>
+					</select>
+				</span>
+
+				<label for="mode">Zählweise</label>
+				<select id="mode" name="mode">
+					<option value="after_completion">ab der letzten Erledigung</option>
+					<option value="fixed">in festem Rhythmus</option>
 				</select>
-			</span>
+			</div>
 
-			<label for="mode">Zählweise</label>
-			<select id="mode" name="mode">
-				<option value="after_completion">ab der letzten Erledigung</option>
-				<option value="fixed">in festem Rhythmus</option>
-			</select>
+			<div id="contract-fields" class="fields" hidden>
+				<label for="contract_end">Vertragsende</label>
+				<input id="contract_end" name="contract_end" type="date" />
+
+				<label for="notice">Kündigungsfrist</label>
+				<span>
+					<input id="notice" name="notice" type="number" min="0" />
+					<select name="notice_unit" aria-label="Frist in">
+						<option value="days">Tage</option>
+						<option value="weeks">Wochen</option>
+						<option value="months" selected>Monate</option>
+						<option value="years">Jahre</option>
+					</select>
+				</span>
+
+				<label for="renews">Danach</label>
+				<select id="renews" name="renews">
+					<option value="yes">Verlängert sich</option>
+					<option value="no">Endet (keine Verlängerung)</option>
+				</select>
+
+				<span id="renewal-fields">
+					<input name="renewal" type="number" min="1" value="1" aria-label="Verlängerung um" />
+					<select name="renewal_unit" aria-label="Verlängerung in">
+						<option value="days">Tage</option>
+						<option value="weeks">Wochen</option>
+						<option value="months">Monate</option>
+						<option value="years" selected>Jahre</option>
+					</select>
+				</span>
+
+				<p id="preview" aria-live="polite" hidden></p>
+			</div>
 
 			<label for="lead_days">Erinnerung (Tage vorher)</label>
 			<input
@@ -54,7 +91,7 @@
 				name="lead_days"
 				type="number"
 				min="0"
-				placeholder="Wartung 7, Prüftermin 28"
+				placeholder="Wartung 7, Prüftermin 28, Kündigungsfrist 42"
 			/>
 
 			<p id="error" role="alert" hidden></p>

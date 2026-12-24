@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from haushalt import plan
-from haushalt.dates import next_in_rhythm, shift
+from haushalt.dates import deadline, next_in_rhythm, shift
 from haushalt.store import Store, Unreadable
 
 
@@ -39,36 +39,15 @@ def _entry_from(draft: dict) -> dict:
         raise Invalid("draft", "Die Angaben sind unvollständig.")
     kind = draft.get("kind")
     if kind not in tuple(plan.DEFAULT_LEAD_DAYS):
-        raise Invalid("kind", "Bitte Wartung oder Prüftermin wählen.")
+        raise Invalid("kind", "Bitte Wartung, Prüftermin oder Kündigungsfrist wählen.")
     title = draft.get("title")
     if not isinstance(title, str) or not title.strip():
         raise Invalid("title", "Bitte einen Namen eingeben.")
     note = draft.get("note", "")
     if not isinstance(note, str):
         raise Invalid("note", "Die Notiz muss ein Text sein.")
-    try:
-        first_due = date.fromisoformat(draft["first_due"])
-    except KeyError, TypeError, ValueError:
-        raise Invalid("first_due", "Bitte ein Datum eingeben.") from None
-    if first_due.year < EARLIEST_YEAR:
-        raise Invalid("first_due", "Bitte das Jahr vierstellig eingeben, ab 1900.")
-    every = draft.get("every")
-    if not (
-        isinstance(every, list)
-        and len(every) == 2
-        and _is_count(every[0], 1, 1000)
-        and every[1] in plan.UNITS
-    ):
-        raise Invalid("every", "Die Wiederholung braucht 1 bis 1000.")
-    try:
-        shift(first_due, every[0], every[1])
-    except OverflowError, ValueError:
-        raise Invalid(
-            "every", "Die Wiederholung reicht über den 31.12.9999 hinaus."
-        ) from None
-    mode = draft.get("mode")
-    if mode not in plan.MODES:
-        raise Invalid("mode", "Bitte die Zählweise wählen.")
+    schedule = _contract_from if kind == plan.CONTRACT else _repeat_from
+    typed = schedule(draft)
     lead_days = draft.get("lead_days")
     if lead_days is None:
         lead_days = plan.DEFAULT_LEAD_DAYS[kind]
@@ -79,12 +58,105 @@ def _entry_from(draft: dict) -> dict:
         "title": title.strip(),
         "note": note,
         "lead_days": lead_days,
-        "every": list(every),
+        **typed,
+    }
+
+
+def _date_from(draft: dict, field: str) -> date:
+    try:
+        day = date.fromisoformat(draft[field])
+    except KeyError, TypeError, ValueError:
+        raise Invalid(field, "Bitte ein Datum eingeben.") from None
+    if day.year < EARLIEST_YEAR:
+        raise Invalid(field, "Bitte das Jahr vierstellig eingeben, ab 1900.")
+    return day
+
+
+def _period_from(value: object, field: str, name: str, lowest: int) -> list:
+    """A number and a unit, as in "3 months"."""
+    if not (
+        isinstance(value, list)
+        and len(value) == 2
+        and _is_count(value[0], lowest, 1000)
+        and value[1] in plan.UNITS
+    ):
+        raise Invalid(field, f"{name} braucht {lowest} bis 1000.")
+    return list(value)
+
+
+def _must_fit(start: date, period: list, field: str, name: str) -> None:
+    try:
+        shift(start, period[0], period[1])
+    except OverflowError, ValueError:
+        message = f"{name} reicht über den 31.12.9999 hinaus."
+        raise Invalid(field, message) from None
+
+
+def _repeat_from(draft: dict) -> dict:
+    first_due = _date_from(draft, "first_due")
+    name = "Die Wiederholung"
+    every = _period_from(draft.get("every"), "every", name, 1)
+    _must_fit(first_due, every, "every", name)
+    mode = draft.get("mode")
+    if mode not in plan.MODES:
+        raise Invalid("mode", "Bitte die Zählweise wählen.")
+    return {
+        "every": every,
         "mode": mode,
         "anchor": first_due.isoformat(),
         "due": first_due.isoformat(),
         "last_done": None,
     }
+
+
+def _contract_from(draft: dict) -> dict:
+    contract_end = _date_from(draft, "contract_end")
+    name = "Die Kündigungsfrist"
+    notice = _period_from(draft.get("notice"), "notice", name, 0)
+    # "No renewal" has to be said: a part left out must not end the deadlines.
+    renewal = draft.get("renewal", ())
+    if renewal is not None:
+        name = "Die Verlängerung"
+        renewal = _period_from(renewal, "renewal", name, 1)
+        _must_fit(contract_end, renewal, "renewal", name)
+    return {
+        "contract_end": contract_end.isoformat(),
+        "notice": notice,
+        "renewal": renewal,
+        "decided_end": None,
+        "ended": None,
+        "missed_ends": [],
+    }
+
+
+def _new_contract(entry: dict, today: date) -> dict:
+    return {**entry, "watch_from": plan.watch_start(entry, today).isoformat()}
+
+
+def _changed_contract(old: dict, entry: dict, today: date) -> dict:
+    """The stored contract `old` with what the form holds now."""
+    # What has passed under the old terms is kept before they are replaced.
+    rolled = plan.roll(old, today)
+    typed = ("title", "note", "lead_days", "contract_end", "notice", "renewal")
+    changed = {**rolled, **{key: entry[key] for key in typed}}
+    new_ends = any(changed[key] != old[key] for key in ("contract_end", "renewal"))
+    if not new_ends and changed["notice"] == old["notice"]:
+        return changed
+    # Other term ends: what was decided names none of them.
+    if new_ends and changed["decided_end"] is not None:
+        changed["decided_end"] = None
+        changed["round"] = changed.get("round", 0) + 1
+    changed["watch_from"] = plan.watch_start(changed, today).isoformat()
+    decided = changed["decided_end"] or ""
+    # A term whose deadline lies ahead again is held as the upcoming one; behind
+    # a decided term nothing would hold it, so it stays in the list.
+    changed["missed_ends"] = [
+        end
+        for end in rolled["missed_ends"]
+        if end <= decided
+        or deadline(date.fromisoformat(end), changed["notice"]) < today
+    ]
+    return changed
 
 
 def _ref_from(ref: dict) -> tuple[str, str]:
@@ -117,6 +189,19 @@ def _changed_repeat(old: dict, entry: dict, seen_due: object) -> dict:
     changed["last_done"] = old["last_done"]
     _move_to(changed, typed)
     return changed
+
+
+def _decide_term(entry: dict, key: str, today: date) -> dict | None:
+    """The contract with the term `key` decided; None where it is not open."""
+    for end, _ in plan.open_terms(entry, today):
+        if plan.term_key(entry, end) != key:
+            continue
+        rolled = plan.roll(entry, today)
+        text = end.isoformat()
+        rolled["missed_ends"] = [e for e in rolled["missed_ends"] if e != text]
+        rolled["decided_end"] = max(text, rolled["decided_end"] or "")
+        return rolled
+    return None
 
 
 def _tick_off(entry: dict, today: date) -> None:
@@ -156,6 +241,8 @@ class Household:
 
     def add(self, draft: dict) -> dict:
         entry = _entry_from(draft)
+        if entry["kind"] == plan.CONTRACT:
+            entry = _new_contract(entry, self._clock.today())
         with self._lock:
             data = self._store.load()
             entry_id = f"e_{secrets.token_hex(4)}"
@@ -176,9 +263,19 @@ class Household:
         with self._lock:
             data = self._store.load()
             old = data["entries"].get(entry_id)
-            if old is None:
+            if old is None or old.get("ended") is not None:
                 raise Gone(entry_id)
-            changed = _changed_repeat(old, entry, draft.get("seen_due"))
+            if (old["kind"] == plan.CONTRACT) != (entry["kind"] == plan.CONTRACT):
+                raise Invalid(
+                    "kind",
+                    "Ein Vertrag lässt sich nicht in Wartung oder Prüftermin "
+                    "ändern und umgekehrt. Bitte neu anlegen.",
+                )
+            if entry["kind"] == plan.CONTRACT:
+                today = self._clock.today()
+                changed = _changed_contract(old, entry, today)
+            else:
+                changed = _changed_repeat(old, entry, draft.get("seen_due"))
             data["entries"][entry_id] = changed
             self._store.save(data)
         return self.wall()
@@ -190,13 +287,32 @@ class Household:
                 self._store.save(data)
         return self.wall()
 
+    def cancel(self, entry_id: str) -> dict:
+        """Mark a contract as cancelled ("Gekündigt"): it ends."""
+        with self._lock:
+            data = self._store.load()
+            entry = data["entries"].get(entry_id)
+            if entry is None:
+                raise Gone(entry_id)
+            if entry["kind"] != plan.CONTRACT:
+                raise Invalid("ref", "Nur ein Vertrag lässt sich kündigen.")
+            if entry["ended"] is None:
+                entry["ended"] = self._clock.today().isoformat()
+                self._store.save(data)
+        return self.wall()
+
     def tick(self, ref: dict) -> dict:
         entry_id, key = _ref_from(ref)
         with self._lock:
             data = self._store.load()
             entry = data["entries"].get(entry_id)
-            # A ref that is no longer the open occurrence was already ticked.
-            if entry is not None and plan.occurrence_key(entry) == key:
+            # A ref that is no longer an open occurrence was already ticked.
+            if entry is not None and entry["kind"] == plan.CONTRACT:
+                decided = _decide_term(entry, key, self._clock.today())
+                if decided is not None:
+                    data["entries"][entry_id] = decided
+                    self._store.save(data)
+            elif entry is not None and plan.occurrence_key(entry) == key:
                 _tick_off(entry, self._clock.today())
                 self._store.save(data)
         return self.wall()
@@ -224,6 +340,8 @@ class Household:
         return None if entry is None else {"id": entry_id, **entry}
 
     def preview(self, draft: dict) -> dict:
+        if isinstance(draft, dict) and draft.get("kind") == plan.CONTRACT:
+            return self._preview_contract(draft)
         entry = _entry_from(draft)
         due = date.fromisoformat(entry["due"])
         n, unit = entry["every"]
@@ -232,3 +350,32 @@ class Household:
             "due_text": plan.date_text(due),
             "next": shift(due, n, unit).isoformat(),
         }
+
+    def _preview_contract(self, draft: dict) -> dict:
+        """The deadlines the entry would show, also before it has a name."""
+        entry = _entry_from({**draft, "title": "Vorschau"})
+        today = self._clock.today()
+        entry_id = draft.get("id")
+        old = None
+        if isinstance(entry_id, str):
+            old = self._store.load()["entries"].get(entry_id)
+        if old is not None and old["kind"] == plan.CONTRACT and not old["ended"]:
+            entry = _changed_contract(old, entry, today)
+        else:
+            entry = _new_contract(entry, today)
+        missed, upcoming = [], None
+        for end, was_missed in plan.open_terms(entry, today):
+            text = plan.date_text(deadline(end, entry["notice"]))
+            if was_missed:
+                missed.append(text)
+            elif upcoming is None:
+                upcoming = text
+        if missed:
+            sentence = f"{plan.MISSED}: {', '.join(missed)}."
+            if upcoming:
+                sentence += f" Nächste Frist: {upcoming}."
+        elif upcoming:
+            sentence = f"Kündigen bis {upcoming}."
+        else:
+            sentence = "Keine Frist mehr offen."
+        return {"text": sentence}

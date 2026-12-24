@@ -20,3 +20,12 @@ CAR_INSPECTION = {
     "every": [2, "years"],
     "mode": "fixed",
 }
+
+ELECTRICITY = {
+    "kind": "cancellation",
+    "title": "Strom",
+    "note": "Kundennr. im Ordner",
+    "contract_end": "2027-12-31",
+    "notice": [3, "months"],
+    "renewal": [12, "months"],
+}

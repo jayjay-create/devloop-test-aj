@@ -16,6 +16,11 @@ form {
   margin-block: 1rem;
 }
 
+/* the fields of one kind sit in the form's grid like all others */
+.fields {
+  display: contents;
+}
+
 li span {
   margin-inline-end: 1rem;
 }
