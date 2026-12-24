@@ -1,5 +1,6 @@
 import http.client
 import json
+import socketserver
 import threading
 
 import pytest
@@ -160,8 +161,19 @@ def test_a_body_that_is_no_draft_is_refused(server, data_file, payload):
     assert not data_file.exists()
 
 
-def test_it_listens_on_the_loopback_address_only(server):
-    assert server.server_address[0] == "127.0.0.1"
+def test_it_listens_on_the_loopback_address_only(monkeypatch, data_file, clock):
+    # No socket is bound, so that a wrong address never reaches the network.
+    asked = []
+    monkeypatch.setattr(
+        socketserver.TCPServer,
+        "server_bind",
+        lambda self: asked.append(self.server_address),
+    )
+    monkeypatch.setattr(socketserver.TCPServer, "server_activate", lambda self: None)
+
+    create_server(Household(data_file, clock), port=8737).server_close()
+
+    assert asked == [("127.0.0.1", 8737)]
 
 
 @pytest.mark.parametrize(
