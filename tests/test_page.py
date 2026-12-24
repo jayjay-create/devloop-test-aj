@@ -916,6 +916,7 @@ def test_a_contract_with_nothing_open_stays_on_the_page(page: Page, program):
     page.reload()
     open_entry(page, "Strom")
     expect(page.get_by_label("Name")).to_have_value("Strom")
+    expect(page.locator("#facts")).to_have_text("Kündigungsfrist · Keine Frist offen")
     for name in ("Speichern", "Gekündigt", "Löschen", "Schließen"):
         expect(panel_button(page, name)).to_be_visible()
     expect(panel_button(page, "Abhaken")).to_be_hidden()

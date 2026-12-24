@@ -293,7 +293,7 @@ function showItem(item) {
   const facts = item
     ? [item.kind_text, item.countdown, item.due_text, item.label]
     : [];
-  find("facts").textContent = [...new Set(facts.filter(Boolean))].join(" · ");
+  find("facts").textContent = facts.filter(Boolean).join(" · ");
   find("facts").hidden = !item;
   find("status").hidden = true;
   for (const id of ["tick", "cancel", "delete"]) {

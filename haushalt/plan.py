@@ -214,7 +214,6 @@ def wall(entries: dict, today: date) -> dict:
             "ref": {"entry": entry_id, "key": ""},
             "due": None,
             "due_text": "Keine Frist offen",
-            "countdown": "Keine Frist offen",
             "tone": "",
             "label": None,
             "can": ["change", "cancel", "delete"],
