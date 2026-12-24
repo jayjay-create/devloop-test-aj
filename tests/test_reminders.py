@@ -664,3 +664,21 @@ def test_a_reminder_gone_between_reading_and_writing_is_no_failure(
     on(clock, home, "2026-12-27")
 
     assert codes(home) == []
+
+
+def test_a_crash_right_after_a_reminder_is_written_leaves_no_second_one(
+    data_file, clock, bridge
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job())
+    # ensure_list, fetch, the look before writing, then the save
+    flaky.left, flaky.after = 4, True
+    with pytest.raises(Crash):
+        home.run()
+    assert len(own_items(bridge)) == 1
+
+    Household(data_file, clock, OwnList(bridge)).run()
+
+    [record] = stored(data_file)["reminders"].values()
+    assert record["item_id"] == the_item(bridge)["id"]
