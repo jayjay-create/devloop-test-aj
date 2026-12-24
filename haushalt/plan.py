@@ -16,6 +16,8 @@ MISSED = "Frist verpasst"
 UNITS = ("days", "weeks", "months", "years")
 MODES = ("after_completion", "fixed")
 SOON_DAYS = 14
+TILES = 4
+BUSY_FROM = 3
 MONTH_NAMES = (
     "Januar",
     "Februar",
@@ -40,6 +42,16 @@ def tone(due: date, today: date) -> str:
     if due < today:
         return "overdue"
     return "soon" if (due - today).days <= SOON_DAYS else "later"
+
+
+def countdown(due: date, today: date) -> str:
+    """How far off a date is, in words."""
+    days = (due - today).days
+    if days == 0:
+        return "heute"
+    if abs(days) == 1:
+        return "morgen" if days > 0 else "gestern"
+    return f"in {days} Tagen" if days > 0 else f"vor {-days} Tagen"
 
 
 def occurrence_key(entry: dict) -> str:
@@ -186,16 +198,23 @@ def wall(entries: dict, today: date) -> dict:
     first = today.replace(day=1)
     starts = [shift(first, offset, "months") for offset in range(12)]
     months: list[dict] = [
-        {"label": f"{MONTH_NAMES[start.month - 1]} {start.year}", "items": []}
+        {
+            "label": f"{MONTH_NAMES[start.month - 1]} {start.year}",
+            "items": [],
+            "count": 0,
+            "busy": False,
+        }
         for start in starts
     ]
     beyond: list[dict] = []
+    dated: list[dict] = []
     undated: list[dict] = [
         {
             **_item(entry_id, entry),
             "ref": {"entry": entry_id, "key": ""},
             "due": None,
             "due_text": "Keine Frist offen",
+            "countdown": "Keine Frist offen",
             "tone": "",
             "label": None,
             "can": ["change", "cancel", "delete"],
@@ -218,14 +237,33 @@ def wall(entries: dict, today: date) -> dict:
             "ref": {"entry": entry_id, "key": key},
             "due": due.isoformat(),
             "due_text": date_text(due),
+            "countdown": countdown(due, today),
             "tone": tone(due, today),
             "label": MISSED if missed else None,
             "can": ["tick", "change", *ends, "delete"],
         }
+        dated.append(item)
         offset = (due.year - first.year) * 12 + due.month - first.month
-        if offset < len(months):
-            months[max(offset, 0)]["items"].append(item)
-        else:
+        if offset >= len(months):
             beyond.append(item)
+            continue
+        month = months[max(offset, 0)]
+        month["items"].append(item)
+        # What is older than the first row stands at its start, with its date.
+        earlier = offset < 0
+        item["day"] = due.day
+        item["column"] = 1 if earlier else due.day
+        item["name"] = (
+            f"{entry['title']} ({date_text(due)})" if earlier else entry["title"]
+        )
+        if not earlier:
+            month["count"] += 1
+            month["busy"] = month["count"] >= BUSY_FROM
     undated.sort(key=lambda item: item["title"])
-    return {"months": months, "beyond": beyond, "undated": undated}
+    return {
+        "today": today.day,
+        "tiles": dated[:TILES],
+        "months": months,
+        "beyond": beyond,
+        "undated": undated,
+    }
