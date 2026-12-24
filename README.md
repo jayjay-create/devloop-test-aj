@@ -46,9 +46,15 @@ not allow it, the installation stops and says so. You can then allow it under
 **Systemeinstellungen** → **Datenschutz & Sicherheit** → **Erinnerungen**
 (System Settings → Privacy & Security → Reminders) and run the command again.
 
-You start with an empty planner and type in your own entries. Where one of the
-steps fails, the command says which and what to do; after that, run it again.
-Running it again is safe: it does not touch your entries.
+The command ends with **Fertig** (done) once it has seen that the program it
+started is running. Where something fails, it says what failed and what to do;
+after that, run it again. Running it again is safe: it does not touch your
+entries.
+
+You start with an empty planner and type in your own entries. If you have used
+the tool before and want your earlier entries, read
+[Getting your entries back from the copy](#getting-your-entries-back-from-the-copy)
+first.
 
 ### Day to day
 
@@ -81,7 +87,11 @@ In Reminders:
   it stays away, open the page.
 - The program changes and deletes no reminder but its own.
 
-If the page shows a message at the top, it says what to do.
+Trouble shows as a message at the top of the page. Where there is something for
+you to do, the message says it. **Die Datendatei ist nicht lesbar** (the data
+file cannot be read) does not: then get your entries back from the copy, as
+described under
+[Getting your entries back from the copy](#getting-your-entries-back-from-the-copy).
 
 ### End it
 
@@ -116,6 +126,11 @@ GitHub holds the program only, never your entries.
 The copy is renewed after every change. Where that fails, the page says so; your
 change is saved on the Mac all the same.
 
+One copy is left as it is: one that holds entries and was not made from the data
+now on this Mac, for instance on a new Mac, or after the data file was lost. The
+page says so, and nothing is copied until you have either got the entries back
+(below) or renamed the file in iCloud Drive.
+
 To see the folder of your entries:
 
 - **With the mouse:** in Finder, choose **Gehe zu** → **Gehe zum Ordner …** (Go
@@ -128,22 +143,27 @@ with the folder where it is now.
 
 ### Getting your entries back from the copy
 
-For a new Mac, or where the entries on the Mac are lost. Do this **before** you
-add or change anything on the page: every change renews the copy from what is on
-the Mac. Stop the program (on a new Mac there is nothing to stop yet). Then copy
-the file back, either way.
+For a new Mac, or where the entries on the Mac are lost or cannot be read. The
+copy takes the place of what is on the Mac, so entries you have typed in since
+then are gone afterwards. Stop the program first, with the command under
+[End it](#end-it) (on a new Mac there is nothing to stop yet). Then copy the file
+back, either way. If a file `data.json` that you want to keep is already on the
+Mac, rename it before.
 
 **With the mouse:** in Finder, open **iCloud Drive** → **Haushalt** and copy
 `data.json` (menu **Bearbeiten** → Edit). Choose **Gehe zu** → **Gehe zum Ordner …**
 (Go → Go to Folder…), type `~/Library/Application Support`, open the folder
-**Haushalt** there, or create it with that name, and paste the file into it.
+**Haushalt** there, or create it with that name, and paste the file into it. If
+Finder asks whether to replace a file that is already there, replace it. Then run
+the installation command again, in Terminal:
+
+    python3.14 ~/devloop-test-aj/haushalt/install.py
 
 **In Terminal:**
 
     mkdir -p ~/"Library/Application Support/Haushalt"
     cp ~/"Library/Mobile Documents/com~apple~CloudDocs/Haushalt/data.json" ~/"Library/Application Support/Haushalt/data.json"
-
-and run the installation command.
+    python3.14 ~/devloop-test-aj/haushalt/install.py
 
 ### Changing the program
 

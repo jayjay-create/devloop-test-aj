@@ -30,6 +30,7 @@ def main() -> None:
         "--helper", type=Path, help="built Swift helper, to remind in Reminders"
     )
     parser.add_argument("--icloud", type=Path, help="iCloud Drive, for the copy")
+    parser.add_argument("--instance", help="what /api/instance answers")
     arguments = parser.parse_args()
     data, icloud = arguments.data, arguments.icloud
     if data is None:
@@ -41,7 +42,7 @@ def main() -> None:
         reminders = OwnList(EventKitBridge(helper))
     household = Household(data, SystemClock(), reminders, helper, icloud)
     try:
-        server = create_server(household, arguments.port)
+        server = create_server(household, arguments.port, arguments.instance)
     except OSError as error:
         sys.exit(
             f"Haushalt startet nicht auf Port {arguments.port}: {error.strerror}. "

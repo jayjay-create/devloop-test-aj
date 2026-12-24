@@ -76,8 +76,14 @@ folder, with Homebrew's Python 3.14, and logs to `~/Library/Logs/Haushalt.log`.
 While it runs, port 8737 is taken: start a server by hand with `--port`. After a
 pull, run the script again.
 
+The script reports success only once the server it started answers
+`GET /api/instance` with the value it passed as `--instance`.
+
 `tests/test_install.py` runs the script with a temporary `HOME` and a `PATH`
-that holds stand-ins for `swiftc` and `launchctl` only.
+that holds stand-ins for `swiftc` and `launchctl` only. The stand-in for
+`launchctl` starts the server for real, on a free port given by the script's
+hidden `--port`; the test ends it by its process id. `tests/conftest.py` gives
+every test a temporary `HOME`, so that none reaches the real iCloud Drive.
 
 With `--helper`, a data file named by `--data` writes to the real Reminders too,
 into a list of its own with the same name.

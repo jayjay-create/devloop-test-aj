@@ -23,9 +23,11 @@ FILES = {
 
 
 class _Server(ThreadingHTTPServer):
-    def __init__(self, household: Household, port: int) -> None:
+    def __init__(self, household: Household, port: int, instance: str | None) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.household = household
+        # tells whoever started this server that it is the one that answers
+        self.instance = instance
         self.host = f"127.0.0.1:{self.server_address[1]}"
 
 
@@ -47,7 +49,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         household = self.server.household
-        if self.path == "/api/wall":
+        if self.path == "/api/instance":
+            self._json(HTTPStatus.OK, {"instance": self.server.instance})
+        elif self.path == "/api/wall":
             self._json(HTTPStatus.OK, household.wall())
         elif (entry_id := self._entry_id()) is not None:
             self._read(household, entry_id)
@@ -187,5 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def create_server(household: Household, port: int) -> ThreadingHTTPServer:
-    return _Server(household, port)
+def create_server(
+    household: Household, port: int, instance: str | None = None
+) -> ThreadingHTTPServer:
+    return _Server(household, port, instance)

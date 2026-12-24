@@ -1,4 +1,5 @@
 import ast
+import os
 import re
 import sys
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import haushalt
+from haushalt import install
 from haushalt.bridge import MARKER_PATTERN
 from haushalt.bridge_eventkit import EventKitBridge
 
@@ -76,8 +78,7 @@ def starts_programs(source: str) -> bool:
 
 
 def test_only_bridge_eventkit_starts_the_helper():
-    """The install script starts swiftc and launchctl; its request for access
-    goes through the bridge like every other call of the helper."""
+    """The install script starts programs too; the tests below hold it to which."""
     package = Path(haushalt.__file__).parent
     starting = [
         path.name
@@ -85,8 +86,68 @@ def test_only_bridge_eventkit_starts_the_helper():
         if starts_programs(path.read_text(encoding="utf-8"))
     ]
     assert starting == ["bridge_eventkit.py", "install.py"]
-    script = (package / "install.py").read_text(encoding="utf-8")
-    assert "[str(HELPER)]" not in script and "[HELPER" not in script
+
+
+def test_the_install_script_starts_programs_in_one_place_only():
+    """Read off its syntax tree: `subprocess.run(command, …)` in `execute`."""
+    path = Path(haushalt.__file__).parent / "install.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    nodes = list(ast.walk(tree))
+    [execute] = [
+        n for n in nodes if isinstance(n, ast.FunctionDef) and n.name == "execute"
+    ]
+    imports = [
+        ast.unparse(n)
+        for n in nodes
+        if isinstance(n, ast.Import | ast.ImportFrom) and "subprocess" in ast.unparse(n)
+    ]
+    assert imports == ["import subprocess"]
+    used = [
+        n.attr
+        for n in nodes
+        if isinstance(n, ast.Attribute) and ast.unparse(n.value) == "subprocess"
+    ]
+    # the module itself is never handed on
+    assert len(used) == sum(
+        isinstance(n, ast.Name) and n.id == "subprocess" for n in nodes
+    )
+    assert set(used) == {"run", "TimeoutExpired", "CompletedProcess"}
+    assert used.count("run") == 1
+    [call] = [
+        n
+        for n in ast.walk(execute)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.run"
+    ]
+    assert [ast.unparse(argument) for argument in call.args] == ["command"]
+    assert {k.arg for k in call.keywords} == {
+        "capture_output",
+        "text",
+        "timeout",
+        "check",
+    }
+    os_used = {
+        n.attr
+        for n in nodes
+        if isinstance(n, ast.Attribute) and ast.unparse(n.value) == "os"
+    }
+    assert os_used <= {"environ", "path", "replace", "getuid"}
+    assert not {"os", "pty", "multiprocessing"} & {
+        n.module for n in nodes if isinstance(n, ast.ImportFrom)
+    }
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        lambda helper: [str(helper), "--x"],
+        lambda helper: (helper,),
+        lambda helper: [os.fspath(helper)],
+    ],
+    ids=["text", "a tuple of paths", "fspath"],
+)
+def test_the_install_script_refuses_to_start_the_helper(tmp_path, program):
+    with pytest.raises(RuntimeError, match="may not start"):
+        install.execute(program(tmp_path / "reminders"))
 
 
 def test_the_helper_cannot_remove_a_list_or_many_reminders():
