@@ -609,7 +609,7 @@ def test_each_date_is_given_its_day_column_and_name(data_file, clock):
     )
 
     placed = [
-        (item.get("column"), item.get("day"), item.get("name"))
+        (item["column"], item["day"], item["title"], item.get("earlier"))
         for month in wall["months"]
         for item in month["items"]
     ]
@@ -617,7 +617,7 @@ def test_each_date_is_given_its_day_column_and_name(data_file, clock):
     assert wall.get("today") == 24
     # what is older than the first row stands at its start, with its date
     assert placed == [
-        (1, 17, "alt (17.10.2026)"),
-        (31, 31, "bald"),
-        (9, 9, "später"),
+        (1, 17, "alt", "(17.10.2026)"),
+        (31, 31, "bald", ""),
+        (9, 9, "später", ""),
     ]

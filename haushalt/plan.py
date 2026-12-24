@@ -252,9 +252,8 @@ def wall(entries: dict, today: date) -> dict:
         earlier = offset < 0
         item["day"] = due.day
         item["column"] = 1 if earlier else due.day
-        item["name"] = (
-            f"{entry['title']} ({date_text(due)})" if earlier else entry["title"]
-        )
+        # its column is not its day, so the date is written beside the name
+        item["earlier"] = f"({date_text(due)})" if earlier else ""
         if not earlier:
             month["count"] += 1
             month["busy"] = month["count"] >= BUSY_FROM

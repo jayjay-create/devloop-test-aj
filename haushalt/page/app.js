@@ -49,6 +49,10 @@ function opener(item, className, parts) {
     `${className} kind-${item.kind} ${item.tone}`,
   );
   control.type = "button";
+  // a name too long for the button is cut, so the whole of it is here
+  control.title = [item.title, item.due_text, item.kind_text, item.label]
+    .filter(Boolean)
+    .join(", ");
   // the space is where a narrow row breaks, instead of inside a word
   for (const part of parts) control.append(part, " ");
   once(control, () => openChange(item));
@@ -77,14 +81,11 @@ function mark(item) {
   row.dataset.column = item.column;
   const parts = texts(
     ["mark", String(item.day)],
-    ["name", item.name],
+    ["name", item.title],
+    ["earlier", item.earlier],
     ["label", item.label],
   );
-  const control = opener(item, "marked", parts);
-  control.title = [item.title, item.due_text, item.kind_text, item.label]
-    .filter(Boolean)
-    .join(", ");
-  row.append(control);
+  row.append(opener(item, "marked", parts));
   return row;
 }
 
@@ -105,12 +106,13 @@ function month(data, today) {
   const lanes = element("div", "lanes");
   const track = element("ul", "track");
   track.append(...data.items.map(mark));
-  lanes.append(track);
   if (today) {
+    // before the entries, so that they are painted over it
     const line = element("span", "today");
     line.style.left = `${((today - 1) / 31) * 100}%`;
     lanes.append(line);
   }
+  lanes.append(track);
   const count = element(
     "span",
     data.busy ? "count busy" : "count",
@@ -176,8 +178,11 @@ async function write(key, method, url, body, done) {
   if (busy.has(key)) return;
   busy.add(key);
   const sent = opening;
-  // whether the panel the write was started from is still the one on screen
-  const current = () => sent === opening && !form.hidden;
+  const date = shown?.ref.key;
+  // whether the panel, and the date on it, that the write was started from are
+  // still the ones on screen
+  const current = () =>
+    sent === opening && shown?.ref.key === date && !form.hidden;
   try {
     const { response, answer } = await send(method, url, body);
     if (response.ok) {
@@ -197,11 +202,6 @@ async function write(key, method, url, body, done) {
   } finally {
     busy.delete(key);
   }
-}
-
-// Whether something was typed since the panel was filled.
-function typed() {
-  return JSON.stringify(draft()) !== filled;
 }
 
 // After an action of the panel it closes, unless that would discard what is
@@ -285,6 +285,20 @@ let shown = null;
 // The fields as the panel was filled.
 let filled = "";
 
+// Everything the form holds, also what the chosen kind does not show.
+function values() {
+  return JSON.stringify(
+    [...form.elements]
+      .filter((field) => field.name)
+      .map((field) => [field.value, field.validity.badInput]),
+  );
+}
+
+// Whether something was typed since the panel was filled.
+function typed() {
+  return values() !== filled;
+}
+
 // Name, kind, countdown and date of the occurrence, and what can be done.
 function showItem(item) {
   shown = item;
@@ -309,7 +323,7 @@ function showForm(entry, item) {
   showItem(item);
   find("due-label").textContent = entry ? "Termin" : "Erster Termin";
   if (entry) fillForm(entry);
-  filled = JSON.stringify(draft());
+  filled = values();
   showFields();
   showPreview();
   form.hidden = false;
@@ -382,19 +396,35 @@ function openForm() {
   else returnToForm(null);
 }
 
+// Which click on an entry is the latest, so that a late answer to an earlier
+// one is dropped.
+let asked = 0;
+
 async function openChange(item) {
   const id = item.ref.entry;
-  if (!form.hidden) {
+  asked += 1;
+  const sent = asked;
+  const seen = opening;
+  if (!form.hidden && id === edited?.id) {
     // another occurrence of the same entry: the fields stay as they are
-    if (id === edited?.id) showItem(item);
+    showItem(item);
+    returnToForm(id);
+    return;
+  }
+  if (!form.hidden && typed()) {
     returnToForm(id);
     return;
   }
   try {
     const response = await fetch(`/api/entries/${id}`);
     const entry = response.ok ? await response.json() : null;
-    // Another form may have been opened while this entry was fetched.
-    if (!form.hidden) return;
+    // Another entry may have been clicked or another form opened, or
+    // something typed, while this one was fetched.
+    if (sent !== asked || seen !== opening) return;
+    if (!form.hidden && typed()) {
+      returnToForm(id);
+      return;
+    }
     if (entry) showForm(entry, item);
     else if (response.status === 404) await sayGone();
     else showProblems(["Der Eintrag lässt sich nicht lesen."]);

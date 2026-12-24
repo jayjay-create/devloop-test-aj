@@ -186,6 +186,7 @@ def test_everything_typed_is_saved_and_the_note_is_in_the_panel(
     add(page, "Wartung", "Rauchmelder", "2027-01-12")
 
     open_entry(page, "Rauchmelder")
+    expect(page.get_by_label("Notiz")).to_be_visible()
     expect(page.get_by_label("Notiz")).to_have_value("im Flur")
     [stored] = json.loads(data_file.read_text())["entries"].values()
     assert stored["note"] == "im Flur"
@@ -257,6 +258,7 @@ def test_a_change_shows_the_current_values_and_stores_the_new_ones(
     expect(page.get_by_label("Name")).to_be_visible()
     expect(page.get_by_label("Art")).to_have_value("inspection")
     expect(page.get_by_label("Name")).to_have_value("TÜV")
+    expect(page.get_by_label("Notiz")).to_be_visible()
     expect(page.get_by_label("Notiz")).to_have_value("im Flur")
     label = page.get_by_label("Termin", exact=True)
     expect(label).to_have_value("2099-01-12")
@@ -297,6 +299,8 @@ def test_an_open_form_is_not_thrown_away_by_another_action(page: Page, program):
 
     expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text("Abgehakt.")
     # what is ticked is not offered a second time
     expect(panel_button(page, "Abhaken")).to_be_hidden()
 
@@ -408,6 +412,8 @@ def test_deleting_the_entry_in_the_open_form_keeps_what_was_typed(page: Page, pr
     panel_button(page, "Löschen").click()
     expect(page.get_by_role("listitem")).to_have_count(0)
     expect(page.get_by_label("Name")).to_have_value("halb geändert")
+    expect(page.get_by_role("status")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text(GONE)
     panel_button(page, "Speichern").click()
 
     expect(page.get_by_role("alert")).to_have_text("Den Eintrag gibt es nicht mehr.")
@@ -498,13 +504,15 @@ def second_click(page: Page, control: Locator) -> None:
     page.evaluate("0")
 
 
-@pytest.mark.parametrize("name", ["Abhaken", "Speichern", "Löschen", "Schließen"])
+@pytest.mark.parametrize(
+    "name", ["Abhaken", "Speichern", "Gekündigt", "Löschen", "Schließen"]
+)
 def test_the_second_click_of_a_double_click_presses_nothing_in_the_panel(
     page: Page, program, data_file, name
 ):
-    seed(data_file, ["Alpha"])
-    page.goto(program.start())
-    open_entry(page, "Alpha")
+    # a contract has every button the panel knows
+    add_contract(page, program)
+    open_entry(page, "Strom")
     asked = []
     page.on("request", lambda request: asked.append(request.method))
     dialogs = []
@@ -622,7 +630,7 @@ def test_the_buttons_of_the_panel_stand_apart_and_keep_their_labels_whole(
     one_line = [box["height"] for b in buttons.all() if (box := b.bounding_box())]
 
     # down to where the panel is hardly wider than its widest button
-    for width in range(180, 700, 10):
+    for width in range(150, 700, 10):
         page.set_viewport_size({"width": width, "height": 900})
         boxes = [box for b in buttons.all() if (box := b.bounding_box())]
         # no label breaks inside its word
@@ -689,6 +697,7 @@ def test_a_passed_deadline_is_called_missed_and_the_next_one_named(page: Page, p
     expect(rows).to_have_count(2)
     expect(rows.first).to_contain_text("31.12.1999")
     expect(rows.first).to_contain_text("Frist verpasst")
+    expect(rows.first.get_by_text("Frist verpasst", exact=True)).to_be_visible()
     expect(rows.last).to_contain_text("31.12.2099")
     expect(rows.last).not_to_contain_text("Frist verpasst")
 
@@ -1046,7 +1055,9 @@ def test_the_planner_shows_twelve_months_from_the_current_one(
     days = page.locator("#days span")
     expect(days).to_have_text([str(day) for day in range(1, 32)])
     expect(days.last).to_be_visible()
-    assert box_of(page.locator("#days"))["width"] >= 960
+    for width in (1280, 600):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert box_of(page.locator("#days"))["width"] >= 960, width
     expect(page.locator("#legend")).to_be_visible()
     expect(page.locator("#legend")).to_contain_text("dringend")
     expect(page.locator("#legend")).to_contain_text("überfällig")
@@ -1074,7 +1085,9 @@ def test_an_entry_marks_only_its_day_and_today_is_a_white_line(
     assert abs(box_of(line)["x"] - today["x"]) <= 1
     first = box_of(page.locator("#planner .track").first)
     assert box_of(line)["y"] >= first["y"] - 1
-    assert box_of(line)["height"] <= first["height"] + 1
+    assert (
+        box_of(line)["y"] + box_of(line)["height"] <= first["y"] + first["height"] + 1
+    )
 
 
 OVERDUE, URGENT, MUTED = "rgb(229, 72, 77)", "rgb(242, 179, 61)", "rgb(38, 46, 58)"
@@ -1251,4 +1264,267 @@ def test_an_entry_more_than_twelve_months_ahead_is_seen_and_changed(
     panel_button(page, "Speichern").click()
 
     expect(entry(page, "Beta")).to_be_visible()
-    expect(entry(page, "Beta")).to_contain_text("01.01.2099")
+    expect(entry(page, "Beta").get_by_text("01.01.2099")).to_be_visible()
+
+
+LONG_WORDS = ["Haftpflichtversicherungsunterlagen", "Rauchwarnmelderbatterienwechsel"]
+
+
+def test_a_word_too_long_for_its_button_is_cut_not_broken(
+    page: Page, program, data_file
+):
+    soon, far = LONG_WORDS
+    dated(
+        data_file,
+        (soon, date.today() + timedelta(days=3)),
+        (far, date(2099, 1, 1)),
+    )
+    page.goto(program.start())
+    buttons = [
+        page.locator("#tiles button").filter(has_text=soon),
+        page.locator("#tiles button").filter(has_text=far),
+        entry(page, far),
+    ]
+
+    for width in (1280, 901, 420, 375, 250):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.evaluate(BROKEN_WORDS) == [], width
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, width
+        for button, title in zip(buttons, [soon, far, far], strict=True):
+            name, outer = button.locator(".name"), box_of(button)
+            expect(name).to_be_visible()
+            assert box_of(name)["x"] + box_of(name)["width"] <= (
+                outer["x"] + outer["width"] + 1
+            ), width
+            assert style(name, "textOverflow") == "ellipsis", width
+            expect(button).to_have_attribute("title", re.compile(title))
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_an_untouched_panel_gives_way_to_the_entry_clicked(
+    page: Page, program, data_file, new
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    if new:
+        page.get_by_role("button", name="Neuer Eintrag").click()
+    else:
+        open_entry(page, "Alpha")
+
+    entry(page, "Gamma").click()
+
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+    expect(page.locator("#form").get_by_role("heading")).to_have_text("Gamma")
+    expect(page.get_by_role("alert")).to_be_hidden()
+
+
+def test_what_was_typed_and_is_no_longer_shown_keeps_the_panel(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    page.get_by_role("button", name="Neuer Eintrag").click()
+    page.get_by_label("Art").select_option(label="Kündigungsfrist")
+    page.get_by_label("Vertragsende").fill("2099-12-31")
+    page.get_by_label("Art").select_option(label="Wartung")
+
+    entry(page, "Alpha").click()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    page.get_by_label("Art").select_option(label="Kündigungsfrist")
+    expect(page.get_by_label("Vertragsende")).to_have_value("2099-12-31")
+
+
+def held_entries(page: Page) -> list[Route]:
+    held: list[Route] = []
+    page.route("**/api/entries/*", lambda route: held.append(route))
+    return held
+
+
+def test_the_entry_clicked_last_is_the_one_shown(page: Page, program, data_file):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    held = held_entries(page)
+    entry(page, "Alpha").click()
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.evaluate("0")
+
+    with page.expect_response("**/api/entries/*"):
+        held[1].continue_()
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    page.evaluate("new Promise((r) => setTimeout(r, 100))")
+
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+
+
+def test_typing_while_another_entry_is_fetched_is_not_thrown_away(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    open_entry(page, "Alpha")
+    held = held_entries(page)
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.get_by_label("Name").fill("halb geändert")
+    page.evaluate("0")
+
+    held[0].continue_()
+
+    expect(page.get_by_role("alert")).to_contain_text("speichern oder schließen")
+    expect(page.get_by_label("Name")).to_have_value("halb geändert")
+
+
+def test_a_late_tick_leaves_the_other_date_of_the_entry_on_the_panel(
+    page: Page, program
+):
+    open_form(page, program)
+    fill_contract(page, "2099-12-31")
+    page.get_by_label("Frist in").select_option(label="Jahre")
+    page.get_by_label("Kündigungsfrist", exact=True).fill("100")
+    page.get_by_label("Verlängerung um", exact=True).fill("100")
+    page.get_by_role("button", name="Speichern").click()
+    terms = entry(page, "Strom")
+    expect(terms).to_have_count(2)
+    held: list[Route] = []
+    page.route("**/api/tick", lambda route: held.append(route))
+    terms.first.click()
+    with page.expect_request("**/api/tick"):
+        panel_button(page, "Abhaken").click()
+    terms.last.click()
+    expect(page.locator("#facts")).to_contain_text("31.12.2099")
+    page.evaluate("0")
+
+    held[0].continue_()
+
+    expect(terms).to_have_count(1)
+    expect(page.locator("#form")).to_be_visible()
+    expect(page.locator("#facts")).to_contain_text("31.12.2099")
+
+
+def test_the_date_of_an_older_overdue_entry_is_never_cut(
+    page: Page, program, data_file
+):
+    title = "Wartung der gesamten Lüftungsanlage im Keller und auf dem Dach"
+    due = date.today().replace(day=1) - timedelta(days=40)
+    dated(data_file, (title, due))
+    page.goto(program.start())
+    button = page.locator("#planner li button")
+
+    for width in (1280, 600):
+        page.set_viewport_size({"width": width, "height": 800})
+        shown = button.get_by_text(f"({due.strftime('%d.%m.%Y')})")
+        expect(shown).to_be_visible()
+        assert shown.evaluate("(e) => e.scrollWidth <= e.clientWidth"), width
+        outer = box_of(button)
+        assert box_of(shown)["x"] + box_of(shown)["width"] <= (
+            outer["x"] + outer["width"] + 1
+        ), width
+        # the title gives way instead
+        name = button.locator(".name")
+        assert name.evaluate("(e) => e.scrollWidth > e.clientWidth"), width
+
+
+TOPMOST = """([x, y]) => document.elementFromPoint(x, y).className"""
+
+
+def test_the_today_line_covers_neither_a_name_nor_the_kind_strip(
+    page: Page, program, data_file
+):
+    dated(data_file, ("Alpha", date.today()))
+    page.goto(program.start())
+    line = page.locator(".today")
+    expect(line).to_be_visible()
+    # so that a hit test sees it
+    line.evaluate("(e) => e.style.pointerEvents = 'auto'")
+    # and does not stop at the list, which paints nothing between its entries
+    page.evaluate(
+        "for (const e of document.querySelectorAll('.track'))"
+        " e.style.pointerEvents = 'none';"
+        # the buttons, since laying the lines out rewrites the style of the items
+        "for (const e of document.querySelectorAll('.track button'))"
+        " e.style.pointerEvents = 'auto';"
+    )
+    mark = box_of(entry(page, "Alpha").locator(".mark"))
+    middle = mark["y"] + mark["height"] / 2
+
+    assert page.evaluate(TOPMOST, [mark["x"] + 1, middle]) == "mark"
+    # in the gap under the entry nothing is in its way
+    track = box_of(page.locator("#planner .track").first)
+    bottom = track["y"] + track["height"] - 1
+    assert page.evaluate(TOPMOST, [box_of(line)["x"] + 0.5, bottom]) == "today"
+    # opaque, so that the line behind it does not run through the letters
+    text = entry(page, "Alpha").locator(".name")
+    assert style(text, "backgroundColor") == "rgb(32, 39, 50)"
+    name = box_of(text)
+    across = name["x"] + name["width"] / 2
+    line.evaluate(
+        "(e, x) => e.style.left = `${x - e.parentElement.getBoundingClientRect().x}px`",
+        across,
+    )
+    assert page.evaluate(TOPMOST, [across + 0.5, middle]) == "name"
+
+
+def test_the_defaults_of_the_lead_days_can_all_be_read(page: Page, program):
+    open_form(page, program)
+
+    for width in (1280, 320):
+        page.set_viewport_size({"width": width, "height": 800})
+        hint = page.get_by_text("Wartung 7, Prüftermin 28, Kündigungsfrist 42")
+        expect(hint).to_be_visible()
+        assert hint.evaluate("(e) => e.scrollWidth <= e.clientWidth"), width
+
+
+def test_the_lines_of_the_months_reach_across_the_scrolled_planner(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.set_viewport_size({"width": 600, "height": 800})
+    page.goto(program.start())
+    scroller = page.locator("#planner-scroll")
+    expect(scroller).to_be_visible()
+
+    full = scroller.evaluate("(e) => e.scrollWidth")
+
+    assert full > 600
+    for row in page.locator("#planner .row").all():
+        assert box_of(row)["width"] >= full - 1
+
+
+def test_the_entry_clicked_last_is_shown_though_the_first_answers_first(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha", "Gamma"])
+    page.goto(program.start())
+    held = held_entries(page)
+    entry(page, "Alpha").click()
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Gamma").click()
+    page.evaluate("0")
+
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    with page.expect_response("**/api/entries/*"):
+        held[1].continue_()
+
+    expect(page.get_by_label("Name")).to_have_value("Gamma")
+
+
+def test_a_new_form_opened_while_an_entry_is_fetched_stays(
+    page: Page, program, data_file
+):
+    seed(data_file, ["Alpha"])
+    page.goto(program.start())
+    held = held_entries(page)
+    with page.expect_request("**/api/entries/*"):
+        entry(page, "Alpha").click()
+    page.get_by_role("button", name="Neuer Eintrag").click()
+
+    with page.expect_response("**/api/entries/*"):
+        held[0].continue_()
+    page.evaluate("new Promise((r) => setTimeout(r, 100))")
+
+    expect(page.get_by_label("Name")).to_be_visible()
+    expect(page.get_by_label("Name")).to_have_value("")

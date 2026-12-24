@@ -122,8 +122,11 @@
 				name="lead_days"
 				type="number"
 				min="0"
-				placeholder="Wartung 7, Prüftermin 28, Kündigungsfrist 42"
+				aria-describedby="lead-defaults"
 			/>
+			<small id="lead-defaults">
+				Ohne Angabe: Wartung 7, Prüftermin 28, Kündigungsfrist 42
+			</small>
 
 			<p id="error" role="alert" hidden></p>
 			<p id="status" role="status" hidden></p>
