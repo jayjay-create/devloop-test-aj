@@ -149,6 +149,9 @@ def _changed_contract(old: dict, entry: dict, today: date) -> dict:
         changed["decided_end"] = None
         changed["round"] = changed.get("round", 0) + 1
     changed["watch_from"] = plan.watch_start(changed, today).isoformat()
+    changed["missed_ends"], changed["missed_deadlines"] = plan.carried_over(
+        rolled, changed, today
+    )
     return changed
 
 
@@ -196,10 +199,13 @@ def _decide_term(entry: dict, key: str, today: date) -> dict | None:
             continue
         rolled = plan.roll(entry, today)
         text = end.isoformat()
-        held = set(rolled["missed_ends"]) - {text}
-        held.update(plan.unticked_before(rolled, end, today))
-        rolled["missed_ends"] = sorted(held)
-        rolled["decided_end"] = max(text, rolled["decided_end"] or "")
+        rolled["missed_ends"] = [e for e in rolled["missed_ends"] if e != text]
+        frozen = rolled.get("missed_deadlines", {})
+        if text in frozen:
+            # It is no term any more, so there is none it could decide.
+            del frozen[text]
+        else:
+            rolled["decided_end"] = max(text, rolled["decided_end"] or "")
         return rolled
     return None
 

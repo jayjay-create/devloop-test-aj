@@ -326,6 +326,8 @@ def test_a_contract_with_a_part_left_out_is_refused(home, data_file, missing):
         {"missed_ends": "2027-12-31"},
         {"missed_ends": ""},
         {"missed_ends": ["soon"]},
+        {"missed_deadlines": []},
+        {"missed_deadlines": {"2027-12-31": "soon"}},
         {"round": -1},
     ],
 )
@@ -343,58 +345,84 @@ def test_a_contract_that_cannot_be_read_is_never_overwritten(home, data_file, fi
 
 
 @pytest.mark.parametrize(
-    ("changed", "expected"),
+    ("typed", "corrected"),
     [
         (
-            {"contract_end": "2028-06-30", "notice": [1, "weeks"]},
-            [("2027-12-24", None), ("2028-06-23", None)],
+            {"contract_end": "2027-01-31", "renewal": [1, "months"]}
+            | {"notice": [12, "months"]},
+            [1, "months"],
         ),
-        (
-            {"contract_end": "2028-06-30", "notice": [1, "days"], "renewal": None},
-            [("2027-12-30", None), ("2028-06-29", None)],
-        ),
+        ({"contract_end": "2027-12-31", "notice": [30, "months"]}, [3, "months"]),
     ],
 )
-def test_a_missed_term_outlives_a_new_end_and_a_shorter_notice(
-    home, data_file, clock, changed, expected
-):
+def test_correcting_a_mistyped_notice_leaves_one_row(home, data_file, typed, corrected):
+    wall = home.add(ELECTRICITY | typed)
+    assert len(items_of(wall)) > 1
+    entry = items_of(wall)[0]["ref"]["entry"]
+
+    wall = home.change(entry, ELECTRICITY | typed | {"notice": corrected})
+
+    [row] = shown(wall)
+    assert row[1] is None
+    assert stored(data_file, entry)["missed_ends"] == []
+
+
+NEW_END = ELECTRICITY | {"contract_end": "2028-06-30", "notice": [1, "weeks"]}
+FROZEN = ("2027-09-30", MISSED)
+
+
+def missed_then_changed(home, clock, draft) -> tuple[str, dict]:
+    """A missed deadline of 2027-09-30, then a change to `draft`."""
     [item] = items_of(home.add(ELECTRICITY))
-    entry = item["ref"]["entry"]
     clock.day = date(2027, 10, 1)
-
-    wall = home.change(entry, ELECTRICITY | changed)
-
-    assert stored(data_file, entry)["missed_ends"] == ["2027-12-31"]
-    assert shown(wall) == expected
-    # it stays until ticked, and is missed again once the new deadline passes
-    clock.day = date(2027, 12, 31)
-    assert shown(home.wall())[0] == (expected[0][0], MISSED)
+    entry = item["ref"]["entry"]
+    return entry, home.change(entry, draft)
 
 
 @pytest.mark.parametrize(
-    ("changed", "left"),
-    [
-        # a renewal every month puts unticked terms before the kept one
-        (
-            {"contract_end": "2027-10-31", "renewal": [1, "months"]},
-            [("2027-10-24", None), ("2027-11-23", None), ("2028-01-24", None)],
-        ),
-        # the kept term is no term of the new contract
-        (
-            {"contract_end": "2027-11-30", "renewal": None},
-            [("2027-11-23", None)],
-        ),
-    ],
+    ("renewal", "upcoming"),
+    [([1, "years"], "2028-06-23"), (None, "2028-06-23")],
 )
-def test_ticking_a_kept_term_decides_no_earlier_one(home, clock, changed, left):
-    [item] = items_of(home.add(ELECTRICITY))
-    clock.day = date(2027, 10, 1)
-    draft = ELECTRICITY | {"notice": [1, "weeks"]} | changed
-    wall = home.change(item["ref"]["entry"], draft)
+def test_a_missed_term_outlives_a_new_end_as_it_was_missed(
+    home, clock, renewal, upcoming
+):
+    _, wall = missed_then_changed(home, clock, NEW_END | {"renewal": renewal})
 
-    after = home.tick(the(wall, "2027-12-24")["ref"])
+    assert shown(wall) == [FROZEN, (upcoming, None)]
+    clock.day = date(2027, 12, 31)
+    assert shown(home.wall()) == [FROZEN, (upcoming, None)]
 
-    assert shown(after) == left
+
+def test_a_later_change_keeps_the_deadline_it_was_missed_with(home, clock):
+    entry, _ = missed_then_changed(home, clock, NEW_END)
+
+    wall = home.change(entry, NEW_END | {"notice": [2, "weeks"]})
+
+    assert shown(wall) == [FROZEN, ("2028-06-16", None)]
+
+
+def test_a_term_that_is_one_again_is_counted_anew(home, clock):
+    entry, _ = missed_then_changed(home, clock, NEW_END)
+
+    wall = home.change(entry, ELECTRICITY | {"notice": [1, "weeks"]})
+
+    assert shown(wall) == [("2027-12-24", None)]
+
+
+@pytest.mark.parametrize("renewal", [None, [1, "months"]])
+def test_ticking_a_frozen_row_removes_it_and_decides_no_other(
+    home, data_file, clock, renewal
+):
+    # the new terms end before the one that was missed
+    draft = ELECTRICITY | {"contract_end": "2027-10-15", "notice": [1, "weeks"]}
+    entry, wall = missed_then_changed(home, clock, draft | {"renewal": renewal})
+    assert shown(wall) == [FROZEN, ("2027-10-08", None)]
+
+    wall = home.tick(the(wall, "2027-09-30")["ref"])
+
+    assert shown(wall) == [("2027-10-08", None)]
+    assert stored(data_file, entry)["missed_ends"] == []
+    assert stored(data_file, entry)["missed_deadlines"] == {}
 
 
 def test_the_older_missed_term_ticked_last_reopens_no_later_one(home, clock):
@@ -461,3 +489,13 @@ def test_a_cancelled_contract_is_gone_for_the_form_and_stays_cancelled(
     wall = home.cancel(entry)
     assert stored(data_file, entry)["ended"] == "2026-12-24"
     assert undated(wall) == []
+
+
+def test_a_clock_set_back_shows_no_term_twice(home, clock):
+    [item] = items_of(home.add(ELECTRICITY))
+    clock.day = date(2027, 10, 1)
+    home.change(item["ref"]["entry"], ELECTRICITY | {"title": "Stromvertrag"})
+
+    clock.day = date(2027, 9, 29)
+
+    assert shown(home.wall()) == [("2027-09-30", None)]

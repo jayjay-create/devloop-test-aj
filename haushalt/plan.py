@@ -95,12 +95,19 @@ def roll(entry: dict, today: date) -> dict:
     }
 
 
+def last_day_of(entry: dict, end: date) -> date:
+    """The deadline of a listed term: the one kept for it, else by the notice."""
+    kept = entry.get("missed_deadlines", {}).get(end.isoformat())
+    if kept is not None:
+        return date.fromisoformat(kept)
+    return deadline(end, entry["notice"])
+
+
 def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     """The terms of a contract still to be decided, each with "was it missed".
 
     Every one in `missed_ends` and the first upcoming one that is not decided,
-    the earliest first. After a change the upcoming one can be in the list
-    already, and one in the list need not be missed any more.
+    the earliest first.
     """
     if entry["ended"] is not None:
         return []
@@ -108,7 +115,7 @@ def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     opens = []
     for text in listed:
         end = date.fromisoformat(text)
-        opens.append((end, deadline(end, entry["notice"]) < today))
+        opens.append((end, last_day_of(entry, end) < today))
     decided = entry["decided_end"] or ""
     for end, last_day in _terms(entry):
         text = end.isoformat()
@@ -119,20 +126,37 @@ def open_terms(entry: dict, today: date) -> list[tuple[date, bool]]:
     return sorted(opens)
 
 
-def unticked_before(entry: dict, ticked: date, today: date) -> list[str]:
-    """The upcoming terms that deciding `ticked` would decide along with it.
+def _is_term(entry: dict, end: date) -> bool:
+    for term, _ in _terms(entry):
+        if term >= end:
+            return term == end
+    return False
 
-    `decided_end` names one end and everything before it, so these have to be
-    held in `missed_ends` to stay open.
+
+def carried_over(old: dict, new: dict, today: date) -> tuple[list[str], dict[str, str]]:
+    """The `missed_ends` and `missed_deadlines` of a changed contract.
+
+    `old` is the rolled contract before the change. A listed end that is still
+    a term counts by the new notice: it stays listed where that deadline has
+    passed, or where it lies behind a decided term and nothing else would hold
+    it. One that is no term any more keeps the deadline it was missed with.
     """
-    decided = entry["decided_end"] or ""
-    ends = []
-    for end, last_day in _terms(entry):
-        if end >= ticked:
-            break
-        if last_day >= today and end.isoformat() > decided:
-            ends.append(end.isoformat())
-    return ends
+    decided = new["decided_end"] or ""
+    listed: list[str] = []
+    frozen: dict[str, str] = {}
+    for text in old["missed_ends"]:
+        end = date.fromisoformat(text)
+        if _is_term(new, end):
+            if deadline(end, new["notice"]) < today or text <= decided:
+                listed.append(text)
+            continue
+        missed_with = old.get("missed_deadlines", {}).get(text)
+        if missed_with is None:
+            missed_with = deadline(end, old["notice"]).isoformat()
+        if missed_with < today.isoformat():
+            listed.append(text)
+            frozen[text] = missed_with
+    return listed, frozen
 
 
 def occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
@@ -141,7 +165,7 @@ def occurrences(entry: dict, today: date) -> Iterator[tuple[str, date, bool]]:
         yield occurrence_key(entry), date.fromisoformat(entry["due"]), False
         return
     for end, missed in open_terms(entry, today):
-        yield term_key(entry, end), deadline(end, entry["notice"]), missed
+        yield term_key(entry, end), last_day_of(entry, end), missed
 
 
 def _item(entry_id: str, entry: dict) -> dict:

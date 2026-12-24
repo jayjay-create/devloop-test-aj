@@ -43,6 +43,11 @@ def _check_contract(entry: dict) -> None:
             date.fromisoformat(text)
     if not isinstance(entry["missed_ends"], list):
         raise TypeError("missed_ends must be a list")
+    frozen = entry.get("missed_deadlines", {})
+    if not isinstance(frozen, dict):
+        raise TypeError("missed_deadlines must be an object")
+    for text in frozen.values():
+        date.fromisoformat(text)
     # A deadline that cannot be computed would break every later read.
     for text in [entry["contract_end"], *entry["missed_ends"]]:
         deadline(date.fromisoformat(text), notice)
