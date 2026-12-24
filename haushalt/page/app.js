@@ -123,7 +123,6 @@ function month(data, today) {
   return row;
 }
 
-const LINE_HEIGHT = 30;
 const GAP = 4;
 
 // Puts each entry of a month at its day, and one that would overlap another
@@ -132,6 +131,8 @@ function arrange(track) {
   const width = track.getBoundingClientRect().width;
   if (width === 0) return;
   const day = width / 31;
+  // the style sheet says how high a lane is
+  const lane = parseFloat(getComputedStyle(track).getPropertyValue("--lane"));
   const lines = [];
   for (const row of track.children) {
     const column = Number(row.dataset.column);
@@ -154,9 +155,9 @@ function arrange(track) {
     let index = lines.findIndex(free);
     if (index < 0) index = lines.push([]) - 1;
     lines[index].push([start, start + taken]);
-    row.style.top = `${index * LINE_HEIGHT}px`;
+    row.style.top = `${index * lane}px`;
   }
-  track.style.height = `${Math.max(lines.length, 1) * LINE_HEIGHT}px`;
+  track.style.height = `${Math.max(lines.length, 1) * lane}px`;
 }
 
 function arrangeAll() {

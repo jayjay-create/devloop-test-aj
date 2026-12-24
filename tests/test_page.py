@@ -1654,8 +1654,11 @@ def test_the_today_line_is_seen_through_every_lane_of_the_month(
             text = part.get_attribute("class")
             # seen above and below it, never painted over it
             assert page.evaluate(TOPMOST, [x, top + 2]) == "today", text
-            assert page.evaluate(TOPMOST, [x, top + 28]) == "today", text
+            bottom = top + box_of(row)["height"]
+            assert page.evaluate(TOPMOST, [x, bottom - 2]) == "today", text
             assert page.evaluate(TOPMOST, [x, box["y"] + 1]) == text
             assert page.evaluate(TOPMOST, [x, box["y"] + box["height"] - 1]) == text
-            # tall enough for the letters in it
-            assert box["height"] >= 16, text
+            # the entry line height of the spec, and the lane gives the line room
+            assert box["height"] == 28, text
+            assert box["y"] - top >= 5, text
+            assert bottom - (box["y"] + box["height"]) >= 5, text

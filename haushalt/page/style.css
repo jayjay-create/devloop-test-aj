@@ -1,3 +1,8 @@
+/* one lane of a month: a 28px entry, and room for the today line around it */
+:root {
+  --lane: 40px;
+}
+
 body {
   margin: 2rem;
   background: #161b22;
@@ -143,7 +148,7 @@ button {
 .count {
   padding-inline: 0.5rem;
   font-size: 13px;
-  line-height: 30px;
+  line-height: var(--lane);
   white-space: nowrap;
 }
 
@@ -166,7 +171,7 @@ button {
 .track {
   container-type: inline-size;
   position: relative;
-  height: 30px;
+  height: var(--lane);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -180,13 +185,13 @@ button {
 .marked {
   display: flex;
   align-items: center;
-  height: 30px;
+  height: var(--lane);
   gap: 4px;
   width: 100%;
   min-width: 0;
   background: none;
   font-size: 13px;
-  line-height: 18px;
+  line-height: 28px;
 }
 
 .flipped .marked {
