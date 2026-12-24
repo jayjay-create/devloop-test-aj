@@ -21,7 +21,7 @@ def _check(data: object) -> dict:
         if entry["kind"] not in KIND_TEXTS:
             raise ValueError("unknown kind")
         if not isinstance(entry["title"], str) or not isinstance(entry["note"], str):
-            raise ValueError("title and note must be text")
+            raise TypeError("title and note must be text")
         date.fromisoformat(entry["due"])
     return data
 

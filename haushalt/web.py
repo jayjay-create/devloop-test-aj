@@ -81,7 +81,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {"field": invalid.field, "error": invalid.message},
             )
-        except (ValueError, RecursionError):
+        except ValueError, RecursionError:
             self.send_error(HTTPStatus.BAD_REQUEST)
         except Unreadable:
             self._json(

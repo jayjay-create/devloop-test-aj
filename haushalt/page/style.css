@@ -1,20 +1,21 @@
 body {
-	margin: 2rem;
-	font-family: "Avenir Next", sans-serif;
-	font-size: 15px;
+  margin: 2rem;
+  font-family: "Avenir Next", sans-serif;
+  font-size: 15px;
 }
 
 [hidden] {
-	display: none !important;
+  /* biome-ignore lint/complexity/noImportantStyles: hidden has to win over every display rule */
+  display: none !important;
 }
 
 form {
-	display: grid;
-	gap: 0.3rem;
-	max-width: 22rem;
-	margin-block: 1rem;
+  display: grid;
+  gap: 0.3rem;
+  max-width: 22rem;
+  margin-block: 1rem;
 }
 
 li span {
-	margin-inline-end: 1rem;
+  margin-inline-end: 1rem;
 }

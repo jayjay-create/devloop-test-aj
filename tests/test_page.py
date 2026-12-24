@@ -24,6 +24,7 @@ class Program:
             stdout=subprocess.PIPE,
             text=True,
         )
+        assert self.process.stdout is not None
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdout, selectors.EVENT_READ)
             assert selector.select(timeout=10), "the server did not say its address"
@@ -36,7 +37,8 @@ class Program:
         if self.process is not None:
             self.process.terminate()
             self.process.wait(timeout=10)
-            self.process.stdout.close()
+            if self.process.stdout is not None:
+                self.process.stdout.close()
             self.process = None
 
 
@@ -87,9 +89,7 @@ def test_two_entries_are_listed_also_after_a_restart(page: Page, program):
     program.stop()
     page.goto(program.start())
 
-    expect(page.get_by_role("listitem")).to_contain_text(
-        ["Rauchmelder prüfen", "TÜV"]
-    )
+    expect(page.get_by_role("listitem")).to_contain_text(["Rauchmelder prüfen", "TÜV"])
     expect(page.get_by_role("listitem").first).to_contain_text("Wartung")
     expect(page.get_by_role("listitem").first).to_contain_text("12.01.2027")
     assert errors == []
@@ -113,6 +113,4 @@ def test_an_unreadable_data_file_is_shown(page: Page, program, data_file):
     page.goto(program.start())
 
     expect(page.get_by_role("alert")).to_contain_text("nicht lesbar")
-    expect(
-        page.get_by_role("button", name="Ersten Eintrag anlegen")
-    ).to_be_hidden()
+    expect(page.get_by_role("button", name="Ersten Eintrag anlegen")).to_be_hidden()

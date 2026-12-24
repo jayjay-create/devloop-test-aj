@@ -6,7 +6,9 @@ from haushalt.store import Unreadable
 
 
 def items(wall):
-    return [item for month in wall["months"] for item in month["items"]] + wall["beyond"]
+    return [item for month in wall["months"] for item in month["items"]] + wall[
+        "beyond"
+    ]
 
 
 def test_a_maintenance_job_is_on_the_wall_after_a_restart(data_file, clock):
@@ -20,6 +22,7 @@ def test_a_maintenance_job_is_on_the_wall_after_a_restart(data_file, clock):
     assert item["note"] == "Flur und Schlafzimmer"
     assert item["due"] == "2027-01-12"
     stored = Household(data_file, clock).entry(item["ref"]["entry"])
+    assert stored is not None
     assert stored["every"] == [6, "months"]
     assert stored["mode"] == "after_completion"
     assert stored["lead_days"] == 7
@@ -36,6 +39,7 @@ def test_an_inspection_date_carries_its_own_kind(data_file, clock):
     assert item["due"] == "2027-03-31"
     assert item["due_text"] == "31.03.2027"
     stored = Household(data_file, clock).entry(item["ref"]["entry"])
+    assert stored is not None
     assert stored["lead_days"] == 28
 
 

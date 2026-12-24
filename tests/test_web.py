@@ -30,7 +30,7 @@ def own_headers(server) -> dict:
 
 
 def call(server, method, path, headers, body=None):
-    connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
     payload = b"" if body is None else json.dumps(body).encode()
     for name, value in headers.items():
@@ -154,7 +154,7 @@ def test_an_unexpected_host_is_refused(server, data_file, method, path, host):
 
 @pytest.mark.parametrize("payload", [b"{ half", b"\xff", b"[1]", b""])
 def test_a_body_that_is_no_draft_is_refused(server, data_file, payload):
-    connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     connection.request("POST", "/api/entries", payload, own_headers(server))
 
     assert connection.getresponse().status == 400

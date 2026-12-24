@@ -44,8 +44,8 @@ def _entry_from(draft: dict) -> dict:
     if not isinstance(note, str):
         raise Invalid("note", "Die Notiz muss ein Text sein.")
     try:
-        first_due = date.fromisoformat(draft.get("first_due"))
-    except (TypeError, ValueError):
+        first_due = date.fromisoformat(draft["first_due"])
+    except KeyError, TypeError, ValueError:
         raise Invalid("first_due", "Bitte ein Datum eingeben.") from None
     every = draft.get("every")
     if not (
@@ -57,7 +57,7 @@ def _entry_from(draft: dict) -> dict:
         raise Invalid("every", "Bitte eine Wiederholung ab 1 eingeben.")
     try:
         shift(first_due, every[0], every[1])
-    except (OverflowError, ValueError):
+    except OverflowError, ValueError:
         raise Invalid("every", "Die Wiederholung reicht zu weit.") from None
     mode = draft.get("mode")
     if mode not in MODES:
