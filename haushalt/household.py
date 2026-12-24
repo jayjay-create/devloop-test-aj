@@ -342,6 +342,27 @@ REFUSED_OUTCOMES = {
 }
 
 
+def _count(data: dict, entry_id: str, key: str, done_on: date) -> bool:
+    """Count the occurrence `key` as ticked on `done_on`, where it is still open.
+
+    A ref that is no longer an open occurrence was already ticked.
+    """
+    entry = data["entries"].get(entry_id)
+    if entry is None:
+        return False
+    if entry["kind"] == plan.CONTRACT:
+        decided = _decide_term(entry, key, done_on)
+        if decided is None:
+            return False
+        data["entries"][entry_id] = decided
+    elif plan.occurrence_key(entry) == key:
+        _tick_off(entry, done_on)
+    else:
+        return False
+    _retire_of(data, entry_id, "complete", key)
+    return True
+
+
 def _records(ledger: dict) -> dict[str, Record]:
     return {
         rid: Record(record["item_id"], record["title"], record["note"])
@@ -557,17 +578,7 @@ class Household:
         entry_id, key = _ref_from(ref)
         with self._lock:
             data = self._store.load()
-            entry = data["entries"].get(entry_id)
-            # A ref that is no longer an open occurrence was already ticked.
-            if entry is not None and entry["kind"] == plan.CONTRACT:
-                decided = _decide_term(entry, key, self._clock.today())
-                if decided is not None:
-                    data["entries"][entry_id] = decided
-                    _retire_of(data, entry_id, "complete", key)
-                    self._store.save(data)
-            elif entry is not None and plan.occurrence_key(entry) == key:
-                _tick_off(entry, self._clock.today())
-                _retire_of(data, entry_id, "complete", key)
+            if _count(data, entry_id, key, self._clock.today()):
                 self._store.save(data)
         return self._written()
 
