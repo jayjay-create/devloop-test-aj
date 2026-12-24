@@ -15,15 +15,14 @@ func becomeResponsible() {
     let mark = "HAUSHALT_OWN_PROCESS"
     let own = String(getpid())
     if let found = getenv(mark), String(cString: found) == own { return }
-    setenv(mark, own, 1)
+    // Without the mark the new start would not know itself, and start again.
+    guard setenv(mark, own, 1) == 0 else { return }
     // RTLD_DEFAULT: the function is not part of the documented interface.
     guard
         let symbol = dlsym(
             UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim")
     else { return }
-    var size = UInt32(4096)
-    var path = [CChar](repeating: 0, count: Int(size))
-    guard _NSGetExecutablePath(&path, &size) == 0 else { return }
+    guard let path = Bundle.main.executablePath else { return }
     var attributes: posix_spawnattr_t?
     // Without SETEXEC each start would be a further process, and start the next.
     guard posix_spawnattr_init(&attributes) == 0,
@@ -31,8 +30,7 @@ func becomeResponsible() {
     else { return }
     _ = unsafeBitCast(symbol, to: Disclaim.self)(&attributes, 1)
     // Does not come back where it succeeds.
-    var pid = pid_t()
-    posix_spawn(&pid, path, nil, &attributes, CommandLine.unsafeArgv, environ)
+    posix_spawn(nil, path, nil, &attributes, CommandLine.unsafeArgv, environ)
 }
 
 // Before the store exists and before stdin is read.

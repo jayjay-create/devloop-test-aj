@@ -3,10 +3,12 @@
 The only request sent has an unknown operation, which reaches no reminder.
 """
 
+import contextlib
 import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -47,6 +49,7 @@ def test_the_helper_is_responsible_for_itself_and_still_answers(built, inherited
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         env={**os.environ, **inherited},
+        start_new_session=True,
     )
     try:
         deadline = time.monotonic() + 30
@@ -56,8 +59,11 @@ def test_the_helper_is_responsible_for_itself_and_still_answers(built, inherited
         assert responsible_for(helper.pid) == helper.pid
         request = json.dumps({"op": "no_such_op"}).encode()
         answer, _ = helper.communicate(request, timeout=30)
-        assert json.loads(answer)["error"] == "bad_request"
+        # An unreadable or lost request is `bad_request` too, with another message.
+        assert json.loads(answer)["message"] == "unknown op"
         assert helper.returncode == 0
     finally:
-        helper.kill()
+        # The whole group: a helper that starts itself anew each time leaves others.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(helper.pid, signal.SIGKILL)
         helper.communicate(timeout=30)
