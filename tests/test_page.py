@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -1716,6 +1717,7 @@ def test_an_entry_gone_is_said_beside_missing_access(page: Page, without_access)
 
     entry(page, "Filter").first.click()
 
+    expect(page.locator("#problems")).to_be_visible()
     expect(page.locator("#problems")).to_contain_text("Den Eintrag gibt es nicht mehr.")
     expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
 
@@ -1742,4 +1744,44 @@ def test_started_with_a_helper_the_server_runs_it_and_says_what_it_answers(
             break
         page.wait_for_timeout(100)
 
+    expect(page.locator("#problems")).to_be_visible()
     expect(page.locator("#problems")).to_contain_text("Kein Zugriff auf Erinnerungen")
+
+
+@contextmanager
+def serving(household: Household):
+    server = create_server(household, port=0)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_long_word_in_a_problem_wraps(page: Page, data_file):
+    bridge = FakeBridge()
+    household = Household(data_file, SystemClock(), OwnList(bridge))
+    household.add(
+        {
+            "kind": "maintenance",
+            "title": "Lüftungsanlage" * 12,
+            "first_due": date.today().isoformat(),
+            "every": [6, "months"],
+            "mode": "after_completion",
+        }
+    )
+    household.run()
+    [(list_id, found)] = bridge.lists.items()
+    [item] = found["items"].values()
+    bridge.add_item(list_id, **{k: item[k] for k in ("title", "url", "notes", "due")})
+    household.run()
+
+    with serving(household) as address:
+        page.set_viewport_size({"width": 600, "height": 800})
+        page.goto(address)
+        said = page.locator("#problems")
+
+        expect(said).to_be_visible()
+        expect(said).to_contain_text("gibt es doppelt")
+        assert said.evaluate("(e) => e.scrollWidth <= e.clientWidth")

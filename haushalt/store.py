@@ -7,7 +7,14 @@ from datetime import date
 from pathlib import Path
 
 from haushalt.dates import deadline
-from haushalt.plan import CONTRACT, KIND_TEXTS, MODES, STATES, UNITS
+from haushalt.plan import (
+    CONTRACT,
+    KIND_TEXTS,
+    MAX_LEAD_DAYS,
+    MODES,
+    STATES,
+    UNITS,
+)
 
 
 class Unreadable(Exception):
@@ -78,6 +85,9 @@ def _check(data: object) -> dict:
             _check_contract(entry)
         else:
             _check_repeat(entry)
+        lead = entry["lead_days"]
+        if type(lead) is not int or not 0 <= lead <= MAX_LEAD_DAYS:
+            raise ValueError("unknown lead of the reminder")
         number = entry.get("round", 0)
         if type(number) is not int or number < 0:
             raise ValueError("unknown number of the occurrence")

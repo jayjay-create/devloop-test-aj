@@ -239,8 +239,9 @@ class OwnList:
         match op:
             case Create(content=content) | Update(content=content):
                 changed: dict[str, object] = {"due": content.due}
-                # a title the user edited stays while the tool's own does
-                if record.title != content.title:
+                # A title the user edited stays while the tool's own does. Where
+                # the written one is not known, the item's may be the user's.
+                if record.title is not None and record.title != content.title:
                     changed["title"] = content.title
                 notes = _notes(item["notes"], record.note, content.note, marker)
                 if notes != item["notes"]:

@@ -4,6 +4,7 @@ import copy
 import json
 import random
 import threading
+from contextlib import contextmanager, nullcontext
 from datetime import date, time, timedelta
 
 import pytest
@@ -682,3 +683,352 @@ def test_a_crash_right_after_a_reminder_is_written_leaves_no_second_one(
 
     [record] = stored(data_file)["reminders"].values()
     assert record["item_id"] == the_item(bridge)["id"]
+
+
+class Failing:
+    """A bridge after whose next write of a reminder something fails."""
+
+    def __init__(self, bridge, monkeypatch) -> None:
+        self.bridge = bridge
+        self.monkeypatch = monkeypatch
+        self.failure: str | None = None
+
+    def call(self, request: dict) -> dict:
+        answer = self.bridge.call(request)
+        if request["op"] != "save":
+            return answer
+        match self.failure:
+            case "crash":
+                self.failure = None
+                raise Crash
+            case "lost answer":
+                return {"ok": False, "error": "failed"}
+            case "failed save":
+
+                def refuse(*paths):
+                    raise OSError("disk full")
+
+                self.monkeypatch.setattr("haushalt.store.os.replace", refuse)
+        return answer
+
+
+@pytest.mark.parametrize("gone", ["one reminder", "the list"])
+@pytest.mark.parametrize("failure", ["crash", "lost answer", "failed save"])
+def test_a_reminder_made_again_stays_the_tools_own_whatever_fails(
+    data_file, clock, bridge, monkeypatch, gone, failure
+):
+    failing = Failing(bridge, monkeypatch)
+    home = Household(data_file, clock, OwnList(failing))
+    home.add(job(title="Erste"))
+    home.add(job(title="Zweite"))
+    home.run()
+    if gone == "the list":
+        bridge.lists.clear()
+    else:
+        items = next(iter(bridge.lists.values()))["items"]
+        del items[next(iter(items))]
+    home.run()  # missing once
+    failing.failure = failure
+
+    with pytest.raises(Crash) if failure == "crash" else nullcontext():
+        home.run()
+    failing.failure = None
+    monkeypatch.undo()
+    home = Household(data_file, clock, OwnList(bridge))
+    home.run()
+
+    assert codes(home) == []
+    records = stored(data_file)["reminders"].values()
+    ids = sorted(item["id"] for item in own_items(bridge))
+    assert sorted(record["item_id"] for record in records) == ids
+    assert len(ids) == 2
+    for entry in list(stored(data_file)["entries"]):
+        home.delete(entry)
+    home.run()
+    assert own_items(bridge) == []
+
+
+@pytest.mark.parametrize("crashed", [False, True])
+def test_an_old_item_that_comes_back_leads_to_no_change(
+    data_file, clock, bridge, crashed
+):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job())
+    home.run()
+    items = next(iter(bridge.lists.values()))["items"]
+    [(old_id, old)] = items.items()
+    del items[old_id]  # not fetched for a while
+    home.run()
+    if crashed:
+        flaky.left, flaky.after = 4, True
+        with pytest.raises(Crash):
+            home.run()
+    else:
+        home.run()
+    items[old_id] = old
+    before = copy.deepcopy(items)
+
+    home = Household(data_file, clock, OwnList(bridge))
+    home.change(ref_of(home, "Filter")["entry"], job(due="2027-01-03"))
+    home.run()
+
+    assert items == before
+    assert codes(home) == ["reminder_duplicate"]
+    if not crashed:
+        # the one made instead goes: the old one is still not taken for it
+        del items[next(key for key in items if key != old_id)]
+        home.run()
+        assert items == {old_id: before[old_id]}
+        assert codes(home) == ["reminder_unknown"]
+
+
+def test_a_title_typed_after_a_crash_stays(data_file, clock, bridge):
+    flaky = Flaky(bridge)
+    home = Household(data_file, clock, OwnList(flaky))
+    home.add(job())
+    flaky.left, flaky.after = 4, True
+    with pytest.raises(Crash):
+        home.run()
+    the_item(bridge)["title"] = "mein Titel"
+
+    home = Household(data_file, clock, OwnList(bridge))
+    home.run()
+
+    assert the_item(bridge)["title"] == "mein Titel"
+    # from here on the tool's own title counts as written, as without a crash
+    home.change(ref_of(home, "Filter")["entry"], job(note="Dachboden"))
+    home.run()
+    assert the_item(bridge)["title"] == "mein Titel"
+    home.change(ref_of(home, "Filter")["entry"], job(due="2027-01-03"))
+    home.run()
+    assert the_item(bridge)["title"] == "Filter (fällig 03.01.2027)"
+
+
+MISSED_TITLE = "Strom: Frist verpasst am 30.09.2027"
+NEXT_TITLE = "Strom kündigen bis 30.09.2028"
+
+
+def missed_and_next(clock, home) -> None:
+    """A contract with two open reminders: the missed deadline and the next."""
+    home.add(ELECTRICITY)
+    on(clock, home, "2027-10-02")
+    on(clock, home, "2028-08-20")
+
+
+def completed_by_title(bridge) -> dict:
+    return {item["title"]: item["completed"] for item in own_items(bridge)}
+
+
+def test_the_missed_and_the_next_deadline_have_a_reminder_each(home, bridge, clock):
+    missed_and_next(clock, home)
+
+    assert completed_by_title(bridge) == {MISSED_TITLE: False, NEXT_TITLE: False}
+
+
+@pytest.mark.parametrize("missed", [True, False])
+def test_a_tick_on_one_deadline_completes_that_reminder_only(
+    home, bridge, clock, missed
+):
+    missed_and_next(clock, home)
+    [ticked] = [i for i in items_of(home.wall()) if (i["label"] is not None) == missed]
+
+    home.tick(ticked["ref"])
+    home.run()
+
+    # every item, so that one made anew in place of a completed one shows
+    assert sorted((i["title"], i["completed"]) for i in own_items(bridge)) == [
+        (NEXT_TITLE, not missed),
+        (MISSED_TITLE, missed),
+    ]
+
+
+def test_a_reminder_no_longer_needed_is_completed_and_keeps_what_was_typed(
+    home, bridge, clock, data_file
+):
+    missed_and_next(clock, home)
+    for item in own_items(bridge):
+        item["notes"] = f"von Hand\n{item['notes']}"
+    [entry] = stored(data_file)["entries"]
+
+    home.change(entry, {**ELECTRICITY, "renewal": None})
+    home.run()
+
+    assert completed_by_title(bridge) == {MISSED_TITLE: False, NEXT_TITLE: True}
+    assert all("von Hand" in item["notes"] for item in own_items(bridge))
+    home.delete(entry)
+    home.run()
+    assert own_items(bridge) == []
+
+
+def test_after_a_tick_in_reminders_a_new_date_gets_a_new_reminder(home, bridge):
+    home.add(job())
+    home.run()
+    the_item(bridge)["completed"] = True
+    ticked = copy.deepcopy(the_item(bridge))
+
+    home.change(ref_of(home, "Filter")["entry"], job(due="2027-01-03"))
+    home.run()
+
+    assert ticked in own_items(bridge)
+    assert completed_by_title(bridge) == {
+        "Filter (fällig 30.12.2026)": True,
+        "Filter (fällig 03.01.2027)": False,
+    }
+
+
+def test_a_delete_while_a_reminder_is_being_completed_leaves_nothing(
+    data_file, clock, bridge
+):
+    class Interrupted:
+        then = None
+
+        def call(self, request):
+            if request["op"] == "save" and self.then:
+                then, self.then = self.then, None
+                then()
+            return bridge.call(request)
+
+    slow = Interrupted()
+    home = Household(data_file, clock, OwnList(slow))
+    home.add(job())
+    home.run()
+    entry = ref_of(home, "Filter")["entry"]
+    home.tick(ref_of(home, "Filter"))
+    slow.then = lambda: home.delete(entry)
+
+    home.run()
+    home.run()
+
+    assert slow.then is None
+    assert own_items(bridge) == []
+    assert stored(data_file)["reminders"] == {}
+
+
+@contextmanager
+def looping(home):
+    """The loop of the server, and a count of the runs it has made."""
+    ran = threading.Semaphore(0)
+    run = home.run
+
+    def counted():
+        run()
+        ran.release()
+
+    home.run = counted
+    stop = threading.Event()
+    loop = threading.Thread(target=daemon.keep_running, args=(home, stop), daemon=True)
+    loop.start()
+    try:
+        yield ran
+    finally:
+        stop.set()
+        home.wake.set()
+        loop.join(timeout=5)
+
+
+def test_the_run_loop_runs_every_five_minutes_without_a_write(home, monkeypatch):
+    assert daemon.INTERVAL == 5 * 60
+    monkeypatch.setattr(daemon, "INTERVAL", 0.01)
+
+    with looping(home) as ran:
+        for _ in range(3):
+            assert ran.acquire(timeout=5), "no run without a write"
+
+
+def test_a_write_made_during_a_run_gets_a_run_of_its_own(home, bridge):
+    run = home.run
+    written: list[dict] = []
+
+    def written_during_the_first_run():
+        run()
+        if not written:
+            written.append(home.add(job()))
+
+    home.run = written_during_the_first_run
+
+    with looping(home) as ran:
+        assert ran.acquire(timeout=5)
+        assert ran.acquire(timeout=5), "the write made during the run was lost"
+        assert titles(bridge) == ["Filter (fällig 30.12.2026)"]
+
+
+def test_without_access_the_page_says_where_it_is_granted(home, bridge):
+    bridge.access = False
+
+    home.run()
+
+    [problem] = home.wall()["problems"]
+    assert (
+        "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen"
+        in (problem["text"])
+    )
+    assert "fragt nicht selbst" in problem["text"]
+
+
+def test_the_warning_of_two_alike_says_what_to_do_and_that_helps(home, bridge):
+    home.add(job())
+    home.run()
+    [list_id] = bridge.lists
+    item = the_item(bridge)
+    copied = bridge.add_item(
+        list_id, **{k: v for k, v in item.items() if k not in ("id", "list")}
+    )
+    home.run()
+    [problem] = home.wall()["problems"]
+    assert "Lösche die Kopie in Erinnerungen." in problem["text"]
+
+    del bridge.lists[list_id]["items"][copied]
+    home.run()
+
+    assert codes(home) == []
+
+
+def test_the_warning_of_an_unknown_one_says_what_to_do_and_that_helps(
+    home, bridge, clock
+):
+    home.add(job())
+    home.run()
+    item = the_item(bridge)
+    item["url"], item["notes"] = None, "nur meins"
+    on(clock, home, "2026-12-27")
+    [problem] = home.wall()["problems"]
+    assert "Lösche sie in Erinnerungen" in problem["text"]
+    assert "neu angelegt" in problem["text"]
+
+    next(iter(bridge.lists.values()))["items"].clear()
+    home.run()
+    home.run()
+
+    assert codes(home) == []
+    assert titles(bridge) == ["Filter (fällig 30.12.2026)"]
+
+
+@pytest.mark.parametrize("refused", ["ensure_list", "save"])
+def test_a_refusal_of_reminders_is_logged_with_code_and_message(
+    data_file, clock, bridge, caplog, refused
+):
+    class Refusing:
+        def call(self, request):
+            if request["op"] == refused:
+                return {"ok": False, "error": "failed", "message": "kaputt 42"}
+            return bridge.call(request)
+
+    home = Household(data_file, clock, OwnList(Refusing()))
+    home.add(job())
+
+    home.run()
+
+    assert "failed: kaputt 42" in caplog.text
+
+
+@pytest.mark.parametrize("lead", ["7", 7.0, True, -1, 3651, None])
+def test_an_impossible_lead_makes_the_file_unreadable(home, data_file, lead):
+    home.add(job())
+    data = stored(data_file)
+    next(iter(data["entries"].values()))["lead_days"] = lead
+    data_file.write_text(json.dumps(data), encoding="utf-8")
+
+    home.run()
+
+    assert codes(home) == ["data_unreadable"]

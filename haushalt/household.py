@@ -74,8 +74,9 @@ def _entry_from(draft: dict) -> dict:
     lead_days = draft.get("lead_days")
     if lead_days is None:
         lead_days = plan.DEFAULT_LEAD_DAYS[kind]
-    elif not _is_count(lead_days, 0, 3650):
-        raise Invalid("lead_days", "Die Erinnerung braucht 0 bis 3650 Tage.")
+    elif not _is_count(lead_days, 0, plan.MAX_LEAD_DAYS):
+        message = f"Die Erinnerung braucht 0 bis {plan.MAX_LEAD_DAYS} Tage."
+        raise Invalid("lead_days", message)
     return {
         "kind": kind,
         "title": title.strip(),
@@ -265,7 +266,9 @@ UNREADABLE_PROBLEM = {
 ACCESS_PROBLEM = {
     "code": "reminders_denied",
     "text": "Kein Zugriff auf Erinnerungen. Änderungen bleiben gespeichert und "
-    "werden nachgetragen, sobald der Zugriff da ist.",
+    "werden nachgetragen, sobald der Zugriff da ist. Erlaubt wird er unter "
+    "Systemeinstellungen → Datenschutz & Sicherheit → Erinnerungen; dieser "
+    "Server fragt nicht selbst danach.",
 }
 FAILED_PROBLEM = {
     "code": "reminders_failed",
@@ -274,13 +277,16 @@ FAILED_PROBLEM = {
 }
 WARNING_TEXTS = {
     "reminder_duplicate": "Die Erinnerung „{}“ gibt es doppelt. Keine der "
-    "beiden wird geändert.",
+    "beiden wird geändert. Lösche die Kopie in Erinnerungen.",
     "reminder_unknown": "Die Erinnerung „{}“ wird nicht mehr als eigene erkannt. "
-    "Sie bleibt unverändert.",
+    "Sie bleibt unverändert. Lösche sie in Erinnerungen; wird sie noch "
+    "gebraucht, wird sie neu angelegt.",
 }
 
 
-def _bridge_problem(code: str) -> dict:
+def _bridge_problem(code: str, message: str) -> dict:
+    """Log what Reminders answered, and say what it means on the page."""
+    logging.getLogger(__name__).warning("Reminders failed: %s: %s", code, message)
     return ACCESS_PROBLEM if code == "no_access" else FAILED_PROBLEM
 
 
@@ -332,7 +338,7 @@ def _take_over(ledger: dict, op: Op, result: Result, title: str) -> dict | None:
     elif result.outcome in REFUSED_OUTCOMES:
         return _warning(REFUSED_OUTCOMES[result.outcome], title)
     elif result.outcome != "done":
-        return _bridge_problem(result.outcome)
+        return _bridge_problem(result.outcome, result.message)
     match op:
         case Create(content=content) | Update(content=content):
             record["item_id"] = result.item_id
@@ -369,7 +375,7 @@ class Household:
             try:
                 self._problems = self._sync(self._reminders)
             except BridgeError as error:
-                self._problems = [_bridge_problem(error.code)]
+                self._problems = [_bridge_problem(error.code, error.message)]
             except Unreadable:
                 self._problems = []  # the wall says it
             except Exception:

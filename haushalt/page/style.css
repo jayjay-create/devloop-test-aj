@@ -40,6 +40,11 @@ textarea {
   color: #d5dbe3;
 }
 
+/* it names titles, and one long word must not reach out of the page */
+#problems {
+  overflow-wrap: anywhere;
+}
+
 /* a label never breaks inside its word */
 button {
   white-space: nowrap;

@@ -40,7 +40,8 @@ on the Mac only; it needs `swiftc` (Command Line Tools or Xcode). The server
 uses it only when started with `--helper <built helper>`; without that option no
 reminder is written and the page says nothing about Reminders. With it, the same
 process also brings the list "Haushalt (Tool)" up to date: at start, after every
-write of the page and every five minutes.
+write of the page and every five minutes. What Reminders refuses is logged with
+its code and message on stderr of the server.
 
 No install script builds the helper yet. By hand, from the project directory
 (these three commands have not been run by the run that wrote them):

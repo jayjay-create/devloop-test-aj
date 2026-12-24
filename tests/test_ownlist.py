@@ -228,7 +228,8 @@ def test_creating_again_after_a_crash_makes_no_second_reminder(bridge, own, tool
     [result] = own.apply(tool, {"r_1": NEW}, [Create("r_1", CONTENT)])
     assert (result.outcome, result.item_id) == ("done", first.item_id)
     [item] = bridge.lists[tool]["items"].values()
-    assert item["title"] == "Neu"
+    # which title the tool wrote is not known, so this one may be the user's
+    assert item["title"] == "Alt"
 
 
 def written(bridge, tool):

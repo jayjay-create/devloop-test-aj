@@ -29,6 +29,7 @@ MODES = ("after_completion", "fixed")
 SOON_DAYS = 14
 # how long before its first reminder day a reminder is created
 CREATE_AHEAD_DAYS = 14
+MAX_LEAD_DAYS = 3650
 ALARM = time(9, 0)
 # open: should exist and nag; complete: ticked here, still to be ticked in
 # Reminders; settled: ticked, kept to remove it with its entry; remove: to go
@@ -340,8 +341,8 @@ def _due(day: date, written: str | None, now: datetime) -> str:
 def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
     """Give a reminder whose occurrence is gone to another of its entry.
 
-    Moving it keeps what the user typed into it, which removing would lose.
-    One ticked in Reminders stays with what it was ticked for.
+    Where there is none, it is completed. Neither removes what the user typed
+    into it. One ticked in Reminders stays with what it was ticked for.
     """
     taken = {
         (record["entry"], record["key"])
@@ -360,7 +361,7 @@ def _rekey(records: dict, opens: dict, seen: dict[str, Seen]) -> None:
         elif keys := free.get(record["entry"]):
             record["key"] = keys.pop(0)
         else:
-            retire(record, "remove")
+            retire(record, "complete")
 
 
 def reminders(
@@ -455,6 +456,9 @@ def _open(
         if record["item_id"] is not None and record["missing_since"] is None:
             record["missing_since"] = now.date().isoformat()
             return None
+        # A new item is wanted: nothing of the old one stays. Kept, its id would
+        # keep the new one from being known where the answer never gets here.
+        record.update(item_id=None, title=None, note=None, missing_since=None)
         content = Content(
             reminder_title(entry, due, missed), entry["note"], _due(day, None, now)
         )
