@@ -191,3 +191,27 @@ def test_the_page_cannot_be_framed(server):
     policy = connection.getresponse().headers["Content-Security-Policy"]
 
     assert "frame-ancestors 'none'" in policy
+
+
+def add(server) -> dict:
+    """Add one entry and return its item on the wall."""
+    _, wall = call(server, "POST", "/api/entries", own_headers(server), SMOKE_DETECTOR)
+    [item] = [item for month in wall["months"] for item in month["items"]]
+    return item
+
+
+def test_a_tick_answers_with_the_next_date(server):
+    item = add(server)
+
+    status, wall = call(server, "POST", "/api/tick", own_headers(server), item["ref"])
+
+    assert status == 200
+    # ticked on 2026-12-24, counted from completion, six months
+    [after] = [item for month in wall["months"] for item in month["items"]]
+    assert after["due"] == "2027-06-24"
+
+
+def test_a_tick_without_an_occurrence_is_refused(server):
+    status, answer = call(server, "POST", "/api/tick", own_headers(server), {})
+
+    assert (status, answer["field"]) == (400, "ref")

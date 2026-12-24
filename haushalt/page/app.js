@@ -4,6 +4,10 @@ const find = (id) => document.getElementById(id);
 const form = find("form");
 
 const NO_ANSWER = "Der Server antwortet nicht.";
+const WRITE_HEADERS = {
+  "Content-Type": "application/json",
+  "X-Haushalt": "1",
+};
 
 function showProblems(texts) {
   find("problems").textContent = texts.join(" ");
@@ -30,7 +34,44 @@ function line(item) {
     part.textContent = text;
     row.append(part);
   }
+  if (item.can.includes("tick")) {
+    row.append(button("Abhaken", () => tick(item.ref)));
+  }
   return row;
+}
+
+function button(text, action) {
+  const control = document.createElement("button");
+  control.type = "button";
+  control.textContent = text;
+  control.addEventListener("click", action);
+  return control;
+}
+
+// The controls whose write is running; each starts no second one.
+const busy = new Set();
+
+async function write(control, method, url, body) {
+  if (busy.has(control)) return;
+  busy.add(control);
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: WRITE_HEADERS,
+      body: JSON.stringify(body),
+    });
+    const answer = await response.json();
+    if (response.ok) render(answer);
+    else showProblems([answer.error]);
+  } catch {
+    showProblems([NO_ANSWER]);
+  } finally {
+    busy.delete(control);
+  }
+}
+
+function tick(ref) {
+  write(`tick ${ref.entry}`, "POST", "/api/tick", ref);
 }
 
 function render(wall) {
@@ -88,7 +129,7 @@ async function save(event) {
   try {
     const response = await fetch("/api/entries", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Haushalt": "1" },
+      headers: WRITE_HEADERS,
       body: JSON.stringify(draft()),
     });
     const answer = await response.json();

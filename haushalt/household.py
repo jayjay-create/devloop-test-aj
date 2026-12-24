@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from haushalt import plan
-from haushalt.dates import shift
+from haushalt.dates import next_in_rhythm, shift
 from haushalt.store import Store, Unreadable
 
 
@@ -22,8 +22,6 @@ class Invalid(Exception):
         self.message = message
 
 
-UNITS = ("days", "weeks", "months", "years")
-MODES = ("after_completion", "fixed")
 EARLIEST_YEAR = 1900
 
 
@@ -55,7 +53,7 @@ def _entry_from(draft: dict) -> dict:
         isinstance(every, list)
         and len(every) == 2
         and _is_count(every[0], 1, 1000)
-        and every[1] in UNITS
+        and every[1] in plan.UNITS
     ):
         raise Invalid("every", "Die Wiederholung braucht 1 bis 1000.")
     try:
@@ -63,7 +61,7 @@ def _entry_from(draft: dict) -> dict:
     except OverflowError, ValueError:
         raise Invalid("every", "Die Wiederholung reicht zu weit.") from None
     mode = draft.get("mode")
-    if mode not in MODES:
+    if mode not in plan.MODES:
         raise Invalid("mode", "Bitte die Zählweise wählen.")
     lead_days = draft.get("lead_days")
     if lead_days is None:
@@ -81,6 +79,29 @@ def _entry_from(draft: dict) -> dict:
         "due": first_due.isoformat(),
         "last_done": None,
     }
+
+
+def _ref_from(ref: dict) -> tuple[str, str]:
+    """The entry and the occurrence a `ref` of the wall names."""
+    if isinstance(ref, dict):
+        entry_id, key = ref.get("entry"), ref.get("key")
+        if isinstance(entry_id, str) and isinstance(key, str):
+            return entry_id, key
+    raise Invalid("ref", "Der Termin ist nicht angegeben.")
+
+
+def _next_due(entry: dict, done_on: date) -> date:
+    n, unit = entry["every"]
+    try:
+        if entry["mode"] == "after_completion":
+            return shift(done_on, n, unit)
+        anchor = date.fromisoformat(entry["anchor"])
+        current = date.fromisoformat(entry["due"])
+        return next_in_rhythm(anchor, n, unit, max(current, done_on))
+    except OverflowError, ValueError:
+        raise Invalid(
+            "ref", "Der nächste Termin läge zu weit in der Zukunft."
+        ) from None
 
 
 UNREADABLE_PROBLEM = {
@@ -104,6 +125,19 @@ class Household:
                 entry_id = f"e_{secrets.token_hex(4)}"
             data["entries"][entry_id] = entry
             self._store.save(data)
+        return self.wall()
+
+    def tick(self, ref: dict) -> dict:
+        entry_id, key = _ref_from(ref)
+        with self._lock:
+            data = self._store.load()
+            entry = data["entries"].get(entry_id)
+            # A ref that is no longer the open date was already ticked.
+            if entry is not None and entry["due"] == key:
+                today = self._clock.today()
+                entry["due"] = _next_due(entry, today).isoformat()
+                entry["last_done"] = today.isoformat()
+                self._store.save(data)
         return self.wall()
 
     def wall(self) -> dict:

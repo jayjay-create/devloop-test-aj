@@ -174,3 +174,46 @@ def test_everything_typed_is_saved_and_the_note_is_listed(
     assert entry["every"] == [3, "weeks"]
     assert entry["mode"] == "fixed"
     assert entry["lead_days"] == 5
+
+
+def add_fixed(page: Page, program, title: str = "Rauchmelder") -> None:
+    """A monthly job on the 31st, far enough ahead that today does not matter."""
+    open_form(page, program)
+    page.get_by_label("Wiederholung alle").fill("1")
+    page.get_by_label("Einheit").select_option(label="Monate")
+    page.get_by_label("Zählweise").select_option(label="in festem Rhythmus")
+    add(page, "Wartung", title, "2099-01-31")
+    expect(page.get_by_role("listitem")).to_have_count(1)
+
+
+def test_an_entry_is_ticked_off_and_shows_the_next_date(page: Page, program):
+    add_fixed(page, program)
+
+    page.get_by_role("button", name="Abhaken").click()
+
+    expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+
+
+def test_ticking_twice_at_once_ticks_once(page: Page, program):
+    add_fixed(page, program)
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+
+    with page.expect_response("**/api/tick"):
+        page.evaluate(
+            "const b = [...document.querySelectorAll('li button')]"
+            ".find((b) => b.textContent === 'Abhaken');"
+            "b.click(); b.click();"
+        )
+
+    expect(page.get_by_role("listitem")).to_contain_text("28.02.2099")
+    assert len([url for url in asked if url.endswith("/api/tick")]) == 1
+
+
+def test_a_tick_that_fails_is_said(page: Page, program, data_file):
+    add_fixed(page, program)
+    data_file.write_text("{ half")
+
+    page.get_by_role("button", name="Abhaken").click()
+
+    expect(page.get_by_role("alert")).to_contain_text("Nichts wurde geändert")

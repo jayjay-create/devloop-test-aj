@@ -6,6 +6,8 @@ from haushalt.dates import shift
 
 DEFAULT_LEAD_DAYS = {"maintenance": 7, "inspection": 28}
 KIND_TEXTS = {"maintenance": "Wartung", "inspection": "Prüftermin"}
+UNITS = ("days", "weeks", "months", "years")
+MODES = ("after_completion", "fixed")
 SOON_DAYS = 14
 MONTH_NAMES = (
     "Januar",
@@ -57,7 +59,7 @@ def wall(entries: dict, today: date) -> dict:
             "due_text": date_text(due),
             "tone": tone(due, today),
             "label": None,
-            "can": [],
+            "can": ["tick"],
         }
         offset = (due.year - first.year) * 12 + due.month - first.month
         if offset < len(months):

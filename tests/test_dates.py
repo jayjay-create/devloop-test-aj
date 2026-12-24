@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from haushalt.dates import shift
+from haushalt.dates import next_in_rhythm, shift
 
 
 @pytest.mark.parametrize(
@@ -34,3 +34,22 @@ def test_a_date_is_shifted_by_the_unit(start, n, unit, expected):
 )
 def test_months_and_years_clamp_and_keep_a_month_end(start, n, unit, expected):
     assert shift(start, n, unit) == expected
+
+
+@pytest.mark.parametrize(
+    ("anchor", "n", "unit", "after", "expected"),
+    [
+        (date(2027, 1, 12), 1, "weeks", date(2027, 1, 12), date(2027, 1, 19)),
+        (date(2027, 1, 12), 1, "weeks", date(2027, 2, 3), date(2027, 2, 9)),
+        # counted from the anchor: a short month does not pull later dates back
+        (date(2027, 1, 30), 1, "months", date(2027, 2, 28), date(2027, 3, 30)),
+        # a date on the 31st stays at the end of the month
+        (date(2027, 1, 31), 1, "months", date(2027, 1, 31), date(2027, 2, 28)),
+        (date(2027, 1, 31), 1, "months", date(2027, 2, 28), date(2027, 3, 31)),
+        (date(2027, 1, 31), 1, "months", date(2027, 3, 31), date(2027, 4, 30)),
+    ],
+)
+def test_a_fixed_rhythm_takes_the_first_date_after_a_day(
+    anchor, n, unit, after, expected
+):
+    assert next_in_rhythm(anchor, n, unit, after) == expected

@@ -65,7 +65,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._may_write():
             return
         household = self.server.household
-        routes = {"/api/entries": household.add, "/api/preview": household.preview}
+        routes = {
+            "/api/entries": household.add,
+            "/api/preview": household.preview,
+            "/api/tick": household.tick,
+        }
         action = routes.get(self.path)
         if action is None:
             self.send_error(HTTPStatus.NOT_FOUND)

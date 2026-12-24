@@ -6,7 +6,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from haushalt.plan import KIND_TEXTS
+from haushalt.plan import KIND_TEXTS, MODES, UNITS
 
 
 class Unreadable(Exception):
@@ -23,6 +23,14 @@ def _check(data: object) -> dict:
         if not isinstance(entry["title"], str) or not isinstance(entry["note"], str):
             raise TypeError("title and note must be text")
         date.fromisoformat(entry["due"])
+        n, unit = entry["every"]
+        if type(n) is not int or n < 1 or unit not in UNITS:
+            raise ValueError("unknown repeat")
+        if entry["mode"] not in MODES:
+            raise ValueError("unknown way of counting")
+        date.fromisoformat(entry["anchor"])
+        if entry["last_done"] is not None:
+            date.fromisoformat(entry["last_done"])
     return data
 
 
