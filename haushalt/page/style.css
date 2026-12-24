@@ -179,12 +179,14 @@ button {
 
 .marked {
   display: flex;
+  align-items: center;
+  height: 30px;
   gap: 4px;
   width: 100%;
   min-width: 0;
   background: none;
   font-size: 13px;
-  line-height: 28px;
+  line-height: 18px;
 }
 
 .flipped .marked {
@@ -201,7 +203,8 @@ button {
   text-align: center;
 }
 
-/* opaque, so that the today line does not run through a text */
+/* opaque, so that the today line does not run through a text, and no taller
+   than it, so that the line shows above and below */
 .marked .name,
 .marked .earlier,
 .marked .label {
