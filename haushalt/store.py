@@ -31,6 +31,11 @@ def _check(data: object) -> dict:
         date.fromisoformat(entry["anchor"])
         if entry["last_done"] is not None:
             date.fromisoformat(entry["last_done"])
+        number = entry.get("round", 0)
+        if type(number) is not int or number < 0:
+            raise ValueError("unknown number of the occurrence")
+        if entry.get("ticked_to") is not None:
+            date.fromisoformat(entry["ticked_to"])
     return data
 
 

@@ -94,6 +94,25 @@ def _ref_from(ref: dict) -> tuple[str, str]:
     raise Invalid("ref", "Der Termin ist nicht angegeben.")
 
 
+def _move_to(entry: dict, due: str) -> None:
+    """Make `due` the open occurrence, under a key no ticked one had."""
+    ticked_to = entry.get("ticked_to")
+    if due != entry["due"] and ticked_to is not None and due <= ticked_to:
+        entry["round"] = entry.get("round", 0) + 1
+    entry["due"] = due
+
+
+def _tick_off(entry: dict, today: date) -> None:
+    """Count the open occurrence as done on `today`."""
+    due = _next_due(entry, today).isoformat()
+    entry["ticked_to"] = max(entry["due"], entry.get("ticked_to") or "")
+    # The next date may be the ticked one itself; it is a new occurrence.
+    if due <= entry["ticked_to"]:
+        entry["round"] = entry.get("round", 0) + 1
+    entry["due"] = due
+    entry["last_done"] = today.isoformat()
+
+
 def _next_due(entry: dict, done_on: date) -> date:
     n, unit = entry["every"]
     try:
@@ -150,10 +169,11 @@ class Household:
                 typed = old["due"]
             schedule = ("every", "mode")
             same = typed == old["due"] and all(entry[k] == old[k] for k in schedule)
-            entry["anchor"] = old["anchor"] if same else typed
-            entry["due"] = typed
-            entry["last_done"] = old["last_done"]
-            data["entries"][entry_id] = {**old, **entry}
+            anchor = old["anchor"] if same else typed
+            changed = {**old, **entry, "anchor": anchor, "due": old["due"]}
+            changed["last_done"] = old["last_done"]
+            _move_to(changed, typed)
+            data["entries"][entry_id] = changed
             self._store.save(data)
         return self.wall()
 
@@ -169,11 +189,9 @@ class Household:
         with self._lock:
             data = self._store.load()
             entry = data["entries"].get(entry_id)
-            # A ref that is no longer the open date was already ticked.
-            if entry is not None and entry["due"] == key:
-                today = self._clock.today()
-                entry["due"] = _next_due(entry, today).isoformat()
-                entry["last_done"] = today.isoformat()
+            # A ref that is no longer the open occurrence was already ticked.
+            if entry is not None and plan.occurrence_key(entry) == key:
+                _tick_off(entry, self._clock.today())
                 self._store.save(data)
         return self.wall()
 

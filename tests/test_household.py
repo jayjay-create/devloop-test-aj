@@ -434,3 +434,91 @@ def test_deleting_what_is_gone_changes_nothing(data_file, clock):
     home.delete("e_none")
 
     assert data_file.read_bytes() == before
+
+
+HALF_YEARLY = SMOKE_DETECTOR | {"first_due": "2027-06-24"}
+
+
+def test_a_next_date_equal_to_the_ticked_one_still_counts_once(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(HALF_YEARLY))
+    home.tick(item["ref"])  # six months from today is the same date again
+    clock.day = date(2026, 12, 28)
+
+    [after] = items_of(home.tick(item["ref"]))
+
+    assert after["due"] == "2027-06-24"
+    assert stored(home, after)["last_done"] == "2026-12-24"
+
+
+def test_the_occurrence_that_takes_the_same_date_can_be_ticked(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(HALF_YEARLY))
+    [again] = items_of(home.tick(item["ref"]))
+    clock.day = date(2026, 12, 28)
+
+    [after] = items_of(home.tick(again["ref"]))
+
+    assert after["due"] == "2027-06-28"
+
+
+def test_an_old_ref_does_not_count_when_its_date_comes_back(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(HALF_YEARLY))
+    clock.day = date(2026, 8, 1)
+    [early] = items_of(home.tick(item["ref"]))  # due 2027-02-01
+    clock.day = date(2026, 12, 24)
+    home.tick(early["ref"])  # due 2027-06-24, the first date again
+    clock.day = date(2026, 12, 28)
+
+    [after] = items_of(home.tick(item["ref"]))
+
+    assert after["due"] == "2027-06-24"
+    assert stored(home, after)["last_done"] == "2026-12-24"
+
+
+def test_an_old_ref_does_not_count_after_its_date_is_typed_again(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(SMOKE_DETECTOR))
+    home.tick(item["ref"])  # due 2027-06-24
+    home.change(item["ref"]["entry"], SMOKE_DETECTOR)  # back to 2027-01-12
+
+    [after] = items_of(home.tick(item["ref"]))
+
+    assert after["due"] == "2027-01-12"
+
+
+def test_an_occurrence_is_named_by_its_date_where_that_date_is_new(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(CAR_INSPECTION))
+
+    [after] = items_of(home.tick(item["ref"]))
+
+    assert after["ref"]["key"] == after["due"]
+
+
+@pytest.mark.parametrize("field", [{"round": "1"}, {"ticked_to": "morgen"}])
+def test_an_unreadable_count_of_occurrences_is_never_overwritten(
+    data_file, clock, field
+):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(SMOKE_DETECTOR))
+    data = json.loads(data_file.read_text())
+    data["entries"][item["ref"]["entry"]] |= field
+    data_file.write_text(json.dumps(data))
+    before = data_file.read_bytes()
+
+    with pytest.raises(Unreadable):
+        home.tick(item["ref"])
+
+    assert data_file.read_bytes() == before
+
+
+def test_a_change_that_keeps_the_date_keeps_the_occurrence(data_file, clock):
+    home = Household(data_file, clock)
+    [item] = items_of(home.add(HALF_YEARLY))
+    [again] = items_of(home.tick(item["ref"]))  # the date stays 2027-06-24
+
+    [after] = items_of(home.change(item["ref"]["entry"], HALF_YEARLY | {"note": "neu"}))
+
+    assert after["ref"] == again["ref"]
