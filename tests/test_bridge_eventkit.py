@@ -75,14 +75,18 @@ def starts_programs(source: str) -> bool:
     return False
 
 
-def test_only_bridge_eventkit_starts_a_program():
+def test_only_bridge_eventkit_starts_the_helper():
+    """The install script starts swiftc and launchctl; its request for access
+    goes through the bridge like every other call of the helper."""
     package = Path(haushalt.__file__).parent
     starting = [
         path.name
         for path in sorted(package.rglob("*.py"))
         if starts_programs(path.read_text(encoding="utf-8"))
     ]
-    assert starting == ["bridge_eventkit.py"]
+    assert starting == ["bridge_eventkit.py", "install.py"]
+    script = (package / "install.py").read_text(encoding="utf-8")
+    assert "[str(HELPER)]" not in script and "[HELPER" not in script
 
 
 def test_the_helper_cannot_remove_a_list_or_many_reminders():
