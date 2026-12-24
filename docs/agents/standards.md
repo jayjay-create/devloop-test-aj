@@ -3,4 +3,12 @@
 
 The rules of this project beyond what a tool enforces.
 
-None recorded yet.
+- Text a user typed that cannot be read is refused with a message about that
+  field, never replaced by a default.
+- A message that refuses a value because of a limit names every limit.
+- A date a user types is refused when its year is below 1900: a two-digit year
+  otherwise arrives as a year of the first century.
+- While a write started by the page is running, the same control starts no
+  second one.
+- No action of the page discards what is typed into an open form, except the one
+  that closes it.
