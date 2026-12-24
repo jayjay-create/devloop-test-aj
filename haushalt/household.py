@@ -104,6 +104,21 @@ def _move_to(entry: dict, due: str) -> None:
     entry["due"] = due
 
 
+def _changed_repeat(old: dict, entry: dict, seen_due: object) -> dict:
+    """The stored job or inspection `old` with what the form holds now."""
+    typed = entry["due"]
+    # A date the form only carried along does not undo a later tick.
+    if typed == seen_due:
+        typed = old["due"]
+    schedule = ("every", "mode")
+    same = typed == old["due"] and all(entry[k] == old[k] for k in schedule)
+    anchor = old["anchor"] if same else typed
+    changed = {**old, **entry, "anchor": anchor, "due": old["due"]}
+    changed["last_done"] = old["last_done"]
+    _move_to(changed, typed)
+    return changed
+
+
 def _tick_off(entry: dict, today: date) -> None:
     """Count the open occurrence as done on `today`."""
     due = _next_due(entry, today).isoformat()
@@ -163,16 +178,7 @@ class Household:
             old = data["entries"].get(entry_id)
             if old is None:
                 raise Gone(entry_id)
-            typed = entry["due"]
-            # A date the form only carried along does not undo a later tick.
-            if typed == draft.get("seen_due"):
-                typed = old["due"]
-            schedule = ("every", "mode")
-            same = typed == old["due"] and all(entry[k] == old[k] for k in schedule)
-            anchor = old["anchor"] if same else typed
-            changed = {**old, **entry, "anchor": anchor, "due": old["due"]}
-            changed["last_done"] = old["last_done"]
-            _move_to(changed, typed)
+            changed = _changed_repeat(old, entry, draft.get("seen_due"))
             data["entries"][entry_id] = changed
             self._store.save(data)
         return self.wall()
