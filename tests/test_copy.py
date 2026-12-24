@@ -109,7 +109,7 @@ def test_a_good_copy_is_not_replaced_by_what_cannot_be_read(
     else:
         data_file.write_text(held)
 
-    home = Household(data_file, clock, icloud=icloud)
+    home = with_reminders(data_file, clock, icloud)
     home.copy()
     home.run()
 
